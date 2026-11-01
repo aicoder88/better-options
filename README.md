@@ -52,6 +52,10 @@ This installs `BetterOptions.app` to `/Applications` and registers a launch agen
 - **Input Monitoring** permission (required for reading HID events from the mouse)
 - Handy installed and running if you want the hold-to-talk remap
 
+## A frozen Handy
+
+macOS can pause Handy during a memory shortage and never wake it (2026-11-01). Better Options checks Handy's processor use every 15 seconds and restarts it after three checks with no change. It leaves a closed Handy closed. To test: `kill -STOP <Handy's process number>`, and a new Handy opens in about a minute. `scripts/check-handy-freeze.sh` checks the decision logic.
+
 ## Troubleshooting permissions
 
 Rebuilding the app changes its ad-hoc code signature, which invalidates previously granted macOS permissions. If the app stops receiving mouse events after a rebuild:
