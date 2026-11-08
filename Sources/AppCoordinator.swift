@@ -14,6 +14,8 @@ final class AppCoordinator: NSObject {
     private let mediaKeySender = MediaKeySender()
     private let settingsStore = SettingsStore()
     private let volumeHUDController = VolumeHUDController()
+    private let keyboardLockWatch = KeyboardLockWatch()
+    private let keyboardLockHUD = KeyboardLockHUD()
     private let wheelCoalescer = WheelCoalescer()
     private lazy var systemActionSender = SystemActionSender(mediaKeySender: mediaKeySender)
     private lazy var eventTapController = EventTapController(deviceMonitor: deviceMonitor)
@@ -72,6 +74,7 @@ final class AppCoordinator: NSObject {
         handy.refreshConfiguration()
         deviceMonitor.start()
         thumbButton.start()
+        startKeyboardLockWatch()
         requestAccessibilityPermissionsIfNeeded()
         eventTapController.start()
 
@@ -119,6 +122,27 @@ final class AppCoordinator: NSObject {
             }
         }
         systemObservers.append(wake)
+    }
+
+    /// A password box locking the keyboard also cuts this app off from the
+    /// thumb button. Say so when it lasts, and take the button back as soon as
+    /// it ends.
+    private func startKeyboardLockWatch() {
+        keyboardLockWatch.onChange = { [weak self] lockingApp in
+            guard let self else {
+                return
+            }
+            if let lockingApp {
+                // Only worth saying when the thumb button has a job.
+                if self.thumbButton.isWanted {
+                    self.keyboardLockHUD.show(lockingApp: lockingApp)
+                }
+            } else {
+                self.keyboardLockHUD.hide()
+                self.thumbButton.resend()
+            }
+        }
+        keyboardLockWatch.start()
     }
 
     /// The device that started a hold has been unplugged: nothing is ever going
