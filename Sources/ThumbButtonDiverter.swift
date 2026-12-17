@@ -28,6 +28,7 @@ final class ThumbButtonDiverter {
             guard isWanted != oldValue else {
                 return
             }
+            Self.log.notice("thumb button \(self.isWanted ? "taken from the mouse" : "handed back to the mouse", privacy: .public)")
             for device in devices.values {
                 sendReporting(device)
             }

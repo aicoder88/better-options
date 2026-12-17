@@ -37,10 +37,41 @@ final class HandyIntegration {
         isRunning
     }
 
+    /// The last Handy seen in the app list, kept to vouch for it while that
+    /// list briefly forgets it.
+    private var lastSeenPID: pid_t?
+
+    /// Handy's own process, if it is alive.
+    ///
+    /// Handy starts and stops a helper copy of itself for every transcription.
+    /// macOS announces each one as Handy launching or quitting, and while that
+    /// happens its app list can briefly hold no live Handy at all. On
+    /// 2026-12-17 a burst of seven such moments ended on "not running", so the
+    /// thumb button was handed back to the mouse, which then opened the app
+    /// switcher instead of dictating. So a Handy that was seen before counts
+    /// as running for as long as its process is still alive.
     private var runningPID: pid_t? {
-        NSRunningApplication.runningApplications(withBundleIdentifier: Self.bundleIdentifier)
-            .first { !$0.isTerminated }?
-            .processIdentifier
+        if let pid = NSRunningApplication.runningApplications(withBundleIdentifier: Self.bundleIdentifier)
+            .first(where: { !$0.isTerminated })?
+            .processIdentifier {
+            lastSeenPID = pid
+            return pid
+        }
+        if let pid = lastSeenPID, Self.isAlive(pid) {
+            return pid
+        }
+        lastSeenPID = nil
+        return nil
+    }
+
+    /// True while the process exists and is not a finished, unreaped one.
+    nonisolated static func isAlive(_ pid: pid_t) -> Bool {
+        var info = proc_bsdinfo()
+        let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+        guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size else {
+            return false
+        }
+        return info.pbi_status != UInt32(SZOMB)
     }
 
     func refreshConfiguration() {
@@ -98,6 +129,9 @@ final class HandyIntegration {
 
         freezeTimer = Timer.scheduledTimer(withTimeInterval: HandyFreezeWatch.checkInterval, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
+                // Also the safety net for a missed launch or quit notice: a
+                // wrong "not running" mends itself within one tick.
+                self?.updatePresence()
                 self?.checkForFreeze()
             }
         }
@@ -207,6 +241,7 @@ final class HandyIntegration {
             return
         }
         isRunning = running
+        Self.log.notice("Handy is \(running ? "running" : "not running", privacy: .public)")
         onStateChange?()
     }
 }
