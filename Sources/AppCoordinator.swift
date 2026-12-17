@@ -118,7 +118,7 @@ final class AppCoordinator: NSObject {
         // button; ask for it back now rather than at the next half minute.
         let wake = center.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
-                self?.thumbButton.resend()
+                self?.thumbButton.recoverAfterInterruption()
             }
         }
         systemObservers.append(wake)
@@ -139,7 +139,7 @@ final class AppCoordinator: NSObject {
                 }
             } else {
                 self.keyboardLockHUD.hide()
-                self.thumbButton.resend()
+                self.thumbButton.recoverAfterInterruption()
             }
         }
         keyboardLockWatch.start()
@@ -288,8 +288,14 @@ final class AppCoordinator: NSObject {
             self?.updateMenu()
         }
 
-        handy.onStateChange = { [weak self] in
-            self?.updateMenu()
+        handy.onPresenceUpdate = { [weak self] in
+            guard let self else { return }
+            if !self.handy.isHolding {
+                self.holdingTrigger = nil
+                self.holdingDeviceID = nil
+            }
+            self.syncThumbButton()
+            self.handyItem?.title = self.handyMenuTitle()
         }
     }
 
@@ -563,7 +569,7 @@ final class AppCoordinator: NSObject {
         let action = self.action(for: .thumbButton)
         thumbButton.isWanted = remappingEnabled
             && action.isSupported
-            && (!action.isPushToTalk || handy.isReady)
+            && (!action.isPushToTalk || handy.isReady || handy.isRestarting)
     }
 
     /// Gives the thumb button back to the mouse before the app goes away, or it
@@ -620,7 +626,8 @@ final class AppCoordinator: NSObject {
     /// One line saying whether the side button can dictate right now, and if
     /// not, what is in the way.
     private func handyMenuTitle() -> String {
-        handy.isRunning ? "Handy: ready" : "Handy: not running"
+        if handy.isRestarting { return "Handy: restarting" }
+        return handy.isRunning ? "Handy: ready" : "Handy: not running"
     }
 
     /// Keeps the list the settings window offers in step with what is plugged

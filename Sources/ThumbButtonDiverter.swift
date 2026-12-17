@@ -28,9 +28,13 @@ final class ThumbButtonDiverter {
             guard isWanted != oldValue else {
                 return
             }
-            Self.log.notice("thumb button \(self.isWanted ? "taken from the mouse" : "handed back to the mouse", privacy: .public)")
+            Self.log.notice("thumb button diversion requested: \(self.isWanted, privacy: .public)")
             for device in devices.values {
-                sendReporting(device)
+                if isWanted, device.featureIndex == nil {
+                    askForFeatureIndex(device)
+                } else {
+                    sendReporting(device)
+                }
             }
         }
     }
@@ -76,7 +80,7 @@ final class ThumbButtonDiverter {
     /// back from any that dropped it. A mouse whose first request went
     /// unanswered (common right after a Bluetooth reconnect) is asked again for
     /// the remap feature, or it would never be taken over.
-    func resend() {
+    private func resend() {
         guard isWanted else {
             return
         }
@@ -87,6 +91,16 @@ final class ThumbButtonDiverter {
                 askReporting(device)
             }
         }
+    }
+
+    /// Sleep and secure input can swallow the release even if the mouse
+    /// kept the diversion. Otherwise the next press looks like a duplicate.
+    func recoverAfterInterruption() {
+        for state in devices.values where state.isPressed {
+            state.isPressed = false
+            onPress?(false, state.deviceID)
+        }
+        resend()
     }
 
     /// Hands the button back to the mouse, so it types Cmd+Tab again.
@@ -220,11 +234,11 @@ final class ThumbButtonDiverter {
 
         // A notification from the remap feature: the diverted controls held
         // down right now, two bytes each, zeros when none are.
-        guard let index = state.featureIndex, report[2] == index, report[3] == 0x00 else {
+        guard isWanted, let index = state.featureIndex, report[2] == index, report[3] == 0x00 else {
             return
         }
 
-        let held = stride(from: 4, to: min(report.count, 12), by: 2).contains {
+        let held = stride(from: 4, to: min(report.count, 12) - 1, by: 2).contains {
             report[$0] == Self.gestureButton[0] && report[$0 + 1] == Self.gestureButton[1]
         }
         guard held != state.isPressed else {

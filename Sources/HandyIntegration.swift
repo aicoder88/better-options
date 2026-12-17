@@ -14,14 +14,15 @@ final class HandyIntegration {
 
     nonisolated static let bundleIdentifier = "com.pais.handy"
 
-    var onStateChange: Callback?
+    var onPresenceUpdate: Callback?
 
-    private(set) var isRunning = false
+    private var current: HandyProcess?
+    var isRunning: Bool { current != nil }
     private(set) var isHolding = false
     private var workspaceObservers: [NSObjectProtocol] = []
     private var freezeWatch = HandyFreezeWatch()
     private var freezeTimer: Timer?
-    private var isRestarting = false
+    private(set) var isRestarting = false
     private var lastRestart: Date?
 
     private static let log = Logger(subsystem: "com.purr.betteroptions", category: "handy")
@@ -34,44 +35,57 @@ final class HandyIntegration {
 
     /// Handy is open, so a press will be heard.
     var isReady: Bool {
-        isRunning
+        isRunning && !isRestarting
     }
 
-    /// The last Handy seen in the app list, kept to vouch for it while that
-    /// list briefly forgets it.
-    private var lastSeenPID: pid_t?
+    /// On 2026-12-17 the helper starting and stopping made this app think Handy
+    /// quit, so the thumb button went back to opening the app switcher.
+    /// The worker has the same bundle ID and executable as Handy. Keep the
+    /// verified main process even when Workspace lists only the worker.
+    private struct HandyProcess {
+        let pid: pid_t
+        let bundleURL: URL?
+        private let started: (UInt64, UInt64)
 
-    /// Handy's own process, if it is alive.
-    ///
-    /// Handy starts and stops a helper copy of itself for every transcription.
-    /// macOS announces each one as Handy launching or quitting, and while that
-    /// happens its app list can briefly hold no live Handy at all. On
-    /// 2026-12-17 a burst of seven such moments ended on "not running", so the
-    /// thumb button was handed back to the mouse, which then opened the app
-    /// switcher instead of dictating. So a Handy that was seen before counts
-    /// as running for as long as its process is still alive.
-    private var runningPID: pid_t? {
-        if let pid = NSRunningApplication.runningApplications(withBundleIdentifier: Self.bundleIdentifier)
-            .first(where: { !$0.isTerminated })?
-            .processIdentifier {
-            lastSeenPID = pid
-            return pid
+        init?(_ app: NSRunningApplication) {
+            let pid = app.processIdentifier
+            guard app.bundleIdentifier == HandyIntegration.bundleIdentifier,
+                  !app.isTerminated, app.isFinishedLaunching,
+                  let info = Self.liveInfo(pid),
+                  let path = Self.executable(pid), path == app.executableURL?.path,
+                  Self.executable(pid_t(info.pbi_ppid)) != path else {
+                return nil
+            }
+            self.pid = pid
+            bundleURL = app.bundleURL
+            started = (info.pbi_start_tvsec, info.pbi_start_tvusec)
         }
-        if let pid = lastSeenPID, Self.isAlive(pid) {
-            return pid
-        }
-        lastSeenPID = nil
-        return nil
-    }
 
-    /// True while the process exists and is not a finished, unreaped one.
-    nonisolated static func isAlive(_ pid: pid_t) -> Bool {
-        var info = proc_bsdinfo()
-        let size = Int32(MemoryLayout<proc_bsdinfo>.size)
-        guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size else {
-            return false
+        private static func executable(_ pid: pid_t) -> String? {
+            var path = [UInt8](repeating: 0, count: Int(MAXPATHLEN) * 4)
+            let count = proc_pidpath(pid, &path, UInt32(path.count))
+            guard count > 0 else { return nil }
+            return String(decoding: path.prefix(Int(count)), as: UTF8.self)
         }
-        return info.pbi_status != UInt32(SZOMB)
+
+        private static func liveInfo(_ pid: pid_t) -> proc_bsdinfo? {
+            var info = proc_bsdinfo()
+            let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+            guard pid > 0, proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size,
+                  info.pbi_status != UInt32(SZOMB), info.pbi_flags & UInt32(PROC_FLAG_INEXIT) == 0 else {
+                return nil
+            }
+            return info
+        }
+
+        var isAlive: Bool {
+            guard let info = Self.liveInfo(pid) else { return false }
+            return started == (info.pbi_start_tvsec, info.pbi_start_tvusec)
+        }
+
+        func send(_ signal: Int32) -> Bool {
+            isAlive && kill(pid, signal) == 0
+        }
     }
 
     func refreshConfiguration() {
@@ -102,24 +116,18 @@ final class HandyIntegration {
             return
         }
         isHolding = false
-        signalHandy()
+        // A release belongs only to the process that received the press.
+        if current?.send(SIGUSR2) != true {
+            updatePresence()
+        }
     }
 
     private func startHold() {
-        guard !isHolding else {
-            return
-        }
-        isHolding = signalHandy()
-    }
-
-    /// Sends Handy its start/stop signal. False when Handy is not there to hear it.
-    @discardableResult
-    private func signalHandy() -> Bool {
-        guard let pid = runningPID else {
+        guard !isHolding, !isRestarting else { return }
+        if current?.isAlive != true {
             updatePresence()
-            return false
         }
-        return kill(pid, SIGUSR2) == 0
+        isHolding = current?.send(SIGUSR2) == true
     }
 
     private func watchForFreezeIfNeeded() {
@@ -139,13 +147,12 @@ final class HandyIntegration {
 
     private func checkForFreeze() {
         guard !isRestarting,
-              let app = NSRunningApplication.runningApplications(withBundleIdentifier: Self.bundleIdentifier)
-                .first(where: { !$0.isTerminated }),
-              let usage = Self.processorUsage(of: app.processIdentifier) else {
+              let app = current,
+              let usage = Self.processorUsage(of: app.pid) else {
             return
         }
 
-        guard freezeWatch.observe(pid: app.processIdentifier, usage: usage) else {
+        guard freezeWatch.observe(pid: app.pid, usage: usage) else {
             return
         }
 
@@ -165,22 +172,28 @@ final class HandyIntegration {
         return info.pti_total_user + info.pti_total_system
     }
 
-    private func restart(_ app: NSRunningApplication) {
-        let pid = app.processIdentifier
+    private func restart(_ app: HandyProcess) {
+        let pid = app.pid
         guard let url = app.bundleURL else {
             Self.log.error("Handy froze but its location is unknown; not restarting")
             return
         }
 
+        guard app.send(SIGTERM) else {
+            updatePresence()
+            return
+        }
         Self.log.error("Handy pid \(pid, privacy: .public) has frozen; restarting it")
         isRestarting = true
         lastRestart = Date()
         // Whatever was being held is lost: the release must not start a new recording.
         isHolding = false
-        kill(pid, SIGTERM)
+        current = nil
+        onPresenceUpdate?()
 
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.secondsToQuit) { [weak self] in
-            kill(pid, SIGKILL)
+            // The PID may have been recycled during the grace period.
+            _ = app.send(SIGKILL)
             DispatchQueue.main.asyncAfter(deadline: .now() + Self.secondsBeforeRelaunch) { [weak self] in
                 MainActor.assumeIsolated {
                     self?.relaunch(url)
@@ -190,15 +203,24 @@ final class HandyIntegration {
     }
 
     private func relaunch(_ url: URL) {
+        // A user or the system may already have reopened Handy.
+        if let app = Self.findHandy() {
+            isRestarting = false
+            updatePresence(launched: app)
+            return
+        }
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.activates = false
-        NSWorkspace.shared.openApplication(at: url, configuration: configuration) { _, error in
-            if let error {
+        Task { @MainActor in
+            var launched: NSRunningApplication?
+            do {
+                launched = try await NSWorkspace.shared.openApplication(at: url, configuration: configuration)
+            } catch {
                 Self.log.error("Handy could not be reopened: \(error.localizedDescription, privacy: .public)")
             }
+            isRestarting = false
+            updatePresence(launched: launched.flatMap(HandyProcess.init))
         }
-        isRestarting = false
-        freezeWatch.reset()
     }
 
     private func observeWorkspaceIfNeeded() {
@@ -224,24 +246,32 @@ final class HandyIntegration {
                     return
                 }
                 MainActor.assumeIsolated {
-                    self?.updatePresence()
+                    let launched = name == NSWorkspace.didLaunchApplicationNotification ? app : nil
+                    self?.updatePresence(launched: launched.flatMap(HandyProcess.init))
                 }
             }
             workspaceObservers.append(token)
         }
     }
 
-    private func updatePresence() {
-        let running = runningPID != nil
-        if !running {
-            // Handy quit mid-hold: there is nothing left to stop.
+    private static func findHandy() -> HandyProcess? {
+        NSRunningApplication.runningApplications(withBundleIdentifier: bundleIdentifier)
+            .lazy.compactMap(HandyProcess.init).first
+    }
+
+    private func updatePresence(launched: HandyProcess? = nil) {
+        guard !isRestarting else { return }
+        let wasRunning = isRunning
+        if current?.isAlive != true {
+            // Even a direct replacement with no gap ends the old hold.
             isHolding = false
+            freezeWatch.reset()
+            current = launched ?? Self.findHandy()
         }
-        guard running != isRunning else {
-            return
+        if isRunning != wasRunning {
+            Self.log.notice("Handy is \(self.isRunning ? "running" : "not running", privacy: .public)")
         }
-        isRunning = running
-        Self.log.notice("Handy is \(running ? "running" : "not running", privacy: .public)")
-        onStateChange?()
+        // Reconcile the button on every poll, even if presence did not change.
+        onPresenceUpdate?()
     }
 }
