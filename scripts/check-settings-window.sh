@@ -14,6 +14,8 @@ swiftc -O \
     -o "$BUILD_DIR/settings-window-check" \
     "$ROOT_DIR/Sources/SettingsStore.swift" \
     "$ROOT_DIR/Sources/DeviceRegistry.swift" \
+    "$ROOT_DIR/Sources/MXHardware.swift" \
+    "$ROOT_DIR/Sources/HardwareSettings.swift" \
     "$ROOT_DIR/Sources/SettingsView.swift" \
     "$ROOT_DIR/Sources/SettingsWindowController.swift" \
     "$ROOT_DIR/scripts/settings-window-check/main.swift"

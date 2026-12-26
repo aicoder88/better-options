@@ -21,7 +21,8 @@ final class EventTapController {
     /// bound to it and ready to run, take the event instead of letting it
     /// through as a browser-back click." The caller decides what "ready"
     /// means per action (Handy only says yes while it's actually running).
-    var shouldHandleSideButton: (() -> Bool)?
+    var shouldHandleSideButton: ((Trigger) -> Bool)?
+    var onButton: ((Trigger, Bool) -> Void)?
 
     /// Asked before swallowing a function-row key on the keyboard: true means
     /// that key has been pointed at something other than what it is printed
@@ -33,10 +34,8 @@ final class EventTapController {
     /// on Default (Pass Through) it must not be swallowed, or the wheel does
     /// nothing at all instead of scrolling sideways.
     ///
-    /// It asks about the wheel, not about one direction of it: a sideways
-    /// scroll event and the mouse's own report of the tick do not have to agree
-    /// on which way is which, and guessing wrong would swallow the wrong half.
-    var shouldHandleThumbWheel: (() -> Bool)?
+    /// Use the mouse's direction. macOS can invert the Quartz scroll delta.
+    var shouldHandleThumbWheel: ((Int) -> Bool)?
 
     init(deviceMonitor: HIDDeviceMonitor) {
         self.deviceMonitor = deviceMonitor
@@ -99,13 +98,14 @@ final class EventTapController {
         CGEvent.tapEnable(tap: tap, enable: true)
     }
 
-    private func handle(type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
+    // Quartz owns the incoming event. Only a new replacement would need a retain.
+    func handle(type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
         switch type {
         case .tapDisabledByTimeout, .tapDisabledByUserInput:
             if let eventTap {
                 CGEvent.tapEnable(tap: eventTap, enable: true)
             }
-            return Unmanaged.passRetained(event)
+            return Unmanaged.passUnretained(event)
         case .scrollWheel:
             return handleScroll(event)
         case .otherMouseDown:
@@ -114,7 +114,7 @@ final class EventTapController {
             return handlePotentialPTTMouseEvent(event, pressed: false)
         default:
             guard type.rawValue == Self.systemDefinedEventType else {
-                return Unmanaged.passRetained(event)
+                return Unmanaged.passUnretained(event)
             }
             return handlePotentialConsumerKeyEvent(event)
         }
@@ -132,9 +132,10 @@ final class EventTapController {
     /// untouched, so the keys keep doing what they are printed with.
     private func handlePotentialConsumerKeyEvent(_ event: CGEvent) -> Unmanaged<CGEvent>? {
         guard isEnabled,
+              event.getIntegerValueField(.eventSourceUnixProcessID) != Int64(getpid()),
               let nsEvent = NSEvent(cgEvent: event),
               nsEvent.subtype.rawValue == Self.mediaKeySubtype else {
-            return Unmanaged.passRetained(event)
+            return Unmanaged.passUnretained(event)
         }
 
         let data1 = nsEvent.data1
@@ -142,7 +143,7 @@ final class EventTapController {
         guard let usage = ConsumerKey.usage(forSystemKeyCode: keyCode),
               shouldHandleConsumerKey?(usage) ?? false,
               deviceMonitor.sawRecentConsumerKey(usage, within: 0.2) else {
-            return Unmanaged.passRetained(event)
+            return Unmanaged.passUnretained(event)
         }
 
         return nil
@@ -150,20 +151,20 @@ final class EventTapController {
 
     private func handleScroll(_ event: CGEvent) -> Unmanaged<CGEvent>? {
         guard isEnabled, deviceMonitor.hasMatchedDevice else {
-            return Unmanaged.passRetained(event)
+            return Unmanaged.passUnretained(event)
         }
 
         let horizontalDelta = horizontalScrollDelta(for: event)
         guard horizontalDelta != 0 else {
-            return Unmanaged.passRetained(event)
+            return Unmanaged.passUnretained(event)
         }
 
-        guard deviceMonitor.sawRecentThumbWheelEvent(within: 0.2) else {
-            return Unmanaged.passRetained(event)
+        guard let delta = deviceMonitor.recentWheelDelta(within: 0.2) else {
+            return Unmanaged.passUnretained(event)
         }
 
-        guard shouldHandleThumbWheel?() ?? false else {
-            return Unmanaged.passRetained(event)
+        guard shouldHandleThumbWheel?(delta) ?? false else {
+            return Unmanaged.passUnretained(event)
         }
 
         return nil
@@ -190,8 +191,8 @@ final class EventTapController {
 
     private func handlePotentialPTTMouseEvent(_ event: CGEvent, pressed: Bool) -> Unmanaged<CGEvent>? {
         let buttonNumber = event.getIntegerValueField(.mouseEventButtonNumber)
-        guard buttonNumber >= 3 else {
-            return Unmanaged.passRetained(event)
+        guard let trigger = Trigger.mouseButton(buttonNumber) else {
+            return Unmanaged.passUnretained(event)
         }
 
         // A swallowed press has its release swallowed too, even if dictation
@@ -203,23 +204,17 @@ final class EventTapController {
             pressed: pressed,
             at: ProcessInfo.processInfo.systemUptime
         ) {
-            isEnabled
-                && deviceMonitor.hasMatchedDevice
-                && (shouldHandleSideButton?() ?? false)
-                && deviceMonitor.sawRecentPTTButtonPress(within: SideButtonPairing.window)
+            deviceMonitor.consumeButtonPress(buttonNumber, within: SideButtonPairing.window)
+                && isEnabled && deviceMonitor.hasMatchedDevice
+                && (shouldHandleSideButton?(trigger) ?? false)
         }
-        return swallow ? nil : Unmanaged.passRetained(event)
-    }
-
-    /// True when a side-button press just went through to the apps, so the
-    /// mouse's own report of it must not fire the button's action as well.
-    var sideButtonPressReachedApps: Bool {
-        sideButtonPairing.pressReachedApps(at: ProcessInfo.processInfo.systemUptime)
+        if swallow { onButton?(trigger, pressed) }
+        return swallow ? nil : Unmanaged.passUnretained(event)
     }
 
     private static let eventTapCallback: CGEventTapCallBack = { _, type, event, userInfo in
         guard let userInfo else {
-            return Unmanaged.passRetained(event)
+            return Unmanaged.passUnretained(event)
         }
 
         let controller = Unmanaged<EventTapController>.fromOpaque(userInfo).takeUnretainedValue()

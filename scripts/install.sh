@@ -11,6 +11,13 @@ if [ ! -d "$APP_SRC" ]; then
     exit 1
 fi
 
+# Reload the login service after an upgrade. It can otherwise keep the old
+# executable's launch constraints and reject a correctly signed replacement.
+if [ -d "$APP_DST" ] && [ -f "$PLIST_PATH" ] &&
+    launchctl print "gui/$(id -u)/com.dgcode88.betteroptions" >/dev/null 2>&1; then
+    exec /bin/sh "$ROOT_DIR/scripts/update-local.sh"
+fi
+
 # Keep the copy that is already installed before throwing it away. The app that
 # is running may have been built from work that never made it back into this
 # repo, and once /Applications is overwritten there is nothing left to compare

@@ -1,10 +1,32 @@
 # Better Options
 
-Better Options is a small macOS menu bar app for remapping an `MX Master 3` / `MX Master 3 Mac`:
+Better Options 0.4 is a macOS menu bar app for the MX Master 3 Mac and MX Keys S Mac over Bluetooth. It works locally without Logi Options+.
 
-- Thumb wheel left/right -> system volume down/up
-- Thumb (gesture) button -> Handy hold-to-talk dictation
-- Back side button -> switch to the last used app (one Cmd+Tab)
+## Controls
+
+Open **Settings → Controls** from the mouse and keyboard menu. Existing bindings stay in place. On a new installation the thumb wheel adjusts volume, the gesture button holds Handy dictation open, and Back switches to the previous app. Forward and middle click pass through until assigned.
+
+- Choose **All applications** for defaults. Choose a running app or use **Browse** for an installed app. Each profile saves only overrides. The arrow restores inheritance. **Default (Pass Through)** explicitly gives a control back to the app. A reset affects the selected device and profile. Wheel direction and sensitivity are global.
+- Click **Shortcut…** beside any supported control and press a key combination. Escape cancels. Shortcuts replay physical key codes, so their text can vary with the keyboard layout. macOS can reserve shortcuts before the recorder sees them.
+- The eight keyboard controls cover brightness, playback and volume. Fn lock changes which row functions are available. Handy uses hold-to-talk on mouse buttons and a toggle on momentary controls. The app preserves a held button’s release across profile changes.
+- The first whole volume step responds immediately. Further ticks can share one audio change per 16 ms interval. Direction changes and sensitivity remainders stay separate.
+
+## Devices
+
+The menu shows battery readings. A low battery warning appears once per low period at 20% or when a device reports Low or Critical. Devices that supply coarse readings show a level. The app checks at connection, on wake and every five minutes and listens for battery reports.
+
+**Settings → Devices** reads available controls from the hardware. Refresh after changing a setting outside Better Options. DPI choices come from the mouse. SmartShift sets how fast the main wheel must turn to spin freely. The keyboard offers F-keys first, backlight power and the timeout after hands move away. The app reads settings back after a change. A missing reply means the write is unconfirmed.
+
+**Easy-Switch** sends separate requests to the mouse and keyboard. Pair both devices with the destination computer first. Select the corresponding slot on each device. The slot numbers can differ. The app cannot verify which computer is paired. Use **Switch both devices** for a confirmed switch or save the pair for a one-click menu item. Switching disconnects input here and one request can succeed without the other. The physical switches always provide the way back. No pairing or host change happens automatically.
+
+## Checks
+
+Run each script with `sh`. The app build runs the button and MX checks. The simulated-device tests never send commands to real devices.
+
+- `scripts/check-mx.sh` checks event ownership, profiles, shortcuts, volume timing, battery warnings, device commands and readback.
+- `scripts/check-settings.sh` and `scripts/check-settings-window.sh` cover compatibility and window layout.
+- `scripts/check-side-button.sh` and `scripts/check-handy-freeze.sh` cover button pairing and Handy recovery.
+- `scripts/mx-read-check/main.swift` is an optional read-only Bluetooth diagnostic. Compile it with SettingsStore, DeviceRegistry, MXHardware and ThumbButtonDiverter. It requires existing Input Monitoring access.
 
 ## Run
 
@@ -58,7 +80,7 @@ macOS can pause Handy during a memory shortage and never wake it (2026-11-01). B
 
 ## Troubleshooting permissions
 
-Rebuilding the app changes its ad-hoc code signature, which invalidates previously granted macOS permissions. If the app stops receiving mouse events after a rebuild:
+If a build falls back to ad-hoc signing, macOS may forget its permissions. Only reset permissions if the app stops receiving events and restoring the original signing identity does not help.
 
 ```bash
 # Reset stale TCC entries
@@ -74,7 +96,7 @@ Then go to **System Settings → Privacy & Security** and re-enable both **Acces
 
 ## Notes
 
-- Remapping only activates when a matching MX Master 3 device is connected.
+- Each binding uses the connected model. Two devices of the same model share one settings profile.
 - Holding the thumb button starts Handy recording; letting go stops it. The mouse normally types Cmd+Tab on that button with no release, so Better Options takes it over through Logitech's HID++ channel (`Sources/ThumbButtonDiverter.swift`) while it is bound, and hands it back when unbound, when Handy is closed, or on quit. Any hold-to-talk button Better Options sends Handy the same signal as `handy --toggle-transcription` (SIGUSR2) on press and again on release. No keys are faked, so Handy's own keyboard shortcut (Option+Space) keeps working on its own.
 - Better Options swallows the raw Back button while it is bound, so switching apps doesn't also fire browser-back. Bound to dictation instead, it only swallows the click while Handy is running.
 - Only the button that started a recording stops it, so two buttons bound to dictation can't cut each other off.

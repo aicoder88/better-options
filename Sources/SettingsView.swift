@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// One mouse the settings window can edit.
 ///
@@ -37,23 +38,55 @@ final class SettingsViewModel: ObservableObject {
     @Published private(set) var wheelSensitivity = Settings.defaultWheelSensitivity
     @Published private(set) var reverseWheel = false
 
+    @Published private(set) var profile = ""
+    @Published private(set) var applications: [String: String] = [:]
+    @Published private(set) var overrides: Set<Trigger> = []
+
+    var profileSelection: Binding<String> {
+        Binding(get: { self.profile }, set: { self.profile = $0; self.reloadActions() })
+    }
+
+    func chooseApplication() {
+        let picker = NSOpenPanel()
+        picker.allowedContentTypes = [.applicationBundle]
+        picker.directoryURL = URL(fileURLWithPath: "/Applications")
+        guard picker.runModal() == .OK, let url = picker.url, let id = Bundle(url: url)?.bundleIdentifier else { return }
+        applications[id] = url.deletingPathExtension().lastPathComponent
+        profile = id
+        reloadActions()
+    }
+
+    func inherit(_ trigger: Trigger) {
+        store.clearOverrides(app: profile, deviceID: selectedDeviceID, trigger: trigger)
+        reloadActions()
+    }
+
     private let store: SettingsStore
     private let deviceRegistry: DeviceRegistry
 
     init(store: SettingsStore, deviceRegistry: DeviceRegistry) {
         self.store = store
         self.deviceRegistry = deviceRegistry
+        deviceRegistry.onChange = { [weak self] in self?.refresh() }
         refresh()
     }
 
     /// Rereads the mouse list and the saved bindings.
     ///
-    /// Runs when the window opens and every couple of seconds while it is open,
+    /// Runs when the window opens or a device connects or disconnects,
     /// so a mouse plugged in or unplugged in front of the window shows up
     /// without it being closed and opened again. Nothing is written back unless
     /// it actually changed, so an open picker is never yanked out from under a
     /// hand.
     func refresh() {
+        var names = applications
+        for id in store.settings.profiles.keys where names[id] == nil {
+            names[id] = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id)?.deletingPathExtension().lastPathComponent ?? id
+        }
+        for app in NSWorkspace.shared.runningApplications where app.activationPolicy == .regular {
+            if let id = app.bundleIdentifier { names[id] = app.localizedName ?? id }
+        }
+        if applications != names { applications = names }
         let found = availableDevices()
         if found != devices {
             devices = found
@@ -138,14 +171,15 @@ final class SettingsViewModel: ObservableObject {
     }
 
     func setAction(_ action: Action, for trigger: Trigger) {
-        store.setAction(action, for: trigger, deviceID: selectedDeviceID)
+        store.setAction(action, for: trigger, deviceID: selectedDeviceID, app: profile)
         reloadActions()
     }
 
     /// Puts every control back to what a fresh install would do: the wheel on
     /// volume, the side button on switching apps, the thumb button on Handy.
     func resetToDefaults() {
-        store.resetToDefaults(deviceID: selectedDeviceID)
+        if profile.isEmpty { store.resetToDefaults(deviceID: selectedDeviceID) }
+        else { store.clearOverrides(app: profile, deviceID: selectedDeviceID) }
         refresh()
     }
 
@@ -155,9 +189,10 @@ final class SettingsViewModel: ObservableObject {
             triggers = found
         }
 
+        overrides = Set(triggers.filter { store.override(for: $0, deviceID: selectedDeviceID, app: profile) != nil })
         var actions: [Trigger: Action] = [:]
         for trigger in triggers {
-            actions[trigger] = store.action(for: trigger, deviceID: selectedDeviceID)
+            actions[trigger] = store.action(for: trigger, deviceID: selectedDeviceID, app: profile)
         }
         if actions != actionsByTrigger {
             actionsByTrigger = actions
@@ -216,6 +251,7 @@ final class SettingsViewModel: ObservableObject {
 /// whatever it should do.
 struct SettingsView: View {
     @ObservedObject var viewModel: SettingsViewModel
+    @ObservedObject var hardware: MXHardware
     @State private var isConfirmingReset = false
 
     /// Says which device is about to change, because only that one does now.
@@ -224,6 +260,16 @@ struct SettingsView: View {
     }
 
     var body: some View {
+        TabView {
+            bindings.tabItem { Label("Controls", systemImage: "slider.horizontal.3") }
+            HardwareSettings(hardware: hardware)
+                .tabItem { Label("Devices", systemImage: "computermouse") }
+        }
+        .padding(12)
+        .frame(width: 580, height: 600)
+    }
+
+    private var bindings: some View {
         Form {
             Section {
                 Picker("Device", selection: viewModel.deviceSelection) {
@@ -232,10 +278,25 @@ struct SettingsView: View {
                     }
                 }
                 .disabled(viewModel.devices.count < 2)
+                HStack {
+                    Picker("Profile", selection: viewModel.profileSelection) {
+                        Text("All applications").tag("")
+                        ForEach(viewModel.applications.keys.sorted {
+                            (viewModel.applications[$0] ?? $0) < (viewModel.applications[$1] ?? $1)
+                        }, id: \.self) { id in
+                            Text(viewModel.applications[id] ?? id).tag(id)
+                        }
+                    }
+                    Button("Browse…") { viewModel.chooseApplication() }
+                }
+                if !viewModel.profile.isEmpty {
+                    Text("Only changed controls override All applications. Use the arrow to inherit again.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
             }
 
             if viewModel.showsWheelOptions {
-                Section("Thumb wheel") {
+                Section("Thumb wheel · all applications") {
                     Picker("Wheel sensitivity", selection: viewModel.wheelSensitivitySelection) {
                         ForEach(Settings.wheelSensitivityChoices, id: \.self) { ticks in
                             Text(viewModel.wheelSensitivityLabel(ticks)).tag(ticks)
@@ -248,9 +309,18 @@ struct SettingsView: View {
 
             Section("What each control does") {
                 ForEach(viewModel.triggers, id: \.self) { trigger in
-                    Picker(trigger.displayName, selection: viewModel.actionSelection(for: trigger)) {
-                        ForEach(viewModel.choices(for: trigger), id: \.self) { action in
-                            Text(action.displayName).tag(action)
+                    HStack {
+                        Picker(trigger.displayName, selection: viewModel.actionSelection(for: trigger)) {
+                            ForEach(viewModel.choices(for: trigger), id: \.self) { action in
+                                Text(action.displayName).tag(action)
+                            }
+                        }
+                        ShortcutButton { viewModel.setAction($0, for: trigger) }
+                            .frame(width: 98, height: 24)
+                            .id(viewModel.selectedDeviceID + viewModel.profile + trigger.displayName)
+                        if viewModel.overrides.contains(trigger) {
+                            Button { viewModel.inherit(trigger) } label: { Image(systemName: "arrow.uturn.backward") }
+                                .help("Use the global action")
                         }
                     }
                 }
@@ -271,10 +341,8 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 460)
-        .fixedSize(horizontal: false, vertical: true)
         .confirmationDialog(
-            "Put every control back to its default?",
+            viewModel.profile.isEmpty ? "Reset global controls?" : "Remove this device’s overrides in this app?",
             isPresented: $isConfirmingReset
         ) {
             Button("Reset to Defaults", role: .destructive) {

@@ -20,6 +20,9 @@ final class ThumbButtonDiverter {
     typealias PressCallback = (_ isPressed: Bool, _ deviceID: String) -> Void
 
     var onPress: PressCallback?
+    let hardware = MXHardware()
+    private var refreshTimer: Timer?
+    var readOnly = false
 
     /// Whether the button should report holds. Setting it sends the change to
     /// every connected mouse.
@@ -29,7 +32,7 @@ final class ThumbButtonDiverter {
                 return
             }
             Self.log.notice("thumb button diversion requested: \(self.isWanted, privacy: .public)")
-            for device in devices.values {
+            for device in devices.values where device.isMouse {
                 if isWanted, device.featureIndex == nil {
                     askForFeatureIndex(device)
                 } else {
@@ -69,6 +72,10 @@ final class ThumbButtonDiverter {
         IOHIDManagerScheduleWithRunLoop(manager, CFRunLoopGetMain(), CFRunLoopMode.commonModes!.rawValue)
         IOHIDManagerOpen(manager, IOOptionBits(kIOHIDOptionsTypeNone))
 
+        refreshTimer = Timer.scheduledTimer(withTimeInterval: 300, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.hardware.refresh() }
+        }
+        refreshTimer?.tolerance = 30
         resendTimer = Timer.scheduledTimer(withTimeInterval: Self.resendInterval, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.resend()
@@ -84,7 +91,7 @@ final class ThumbButtonDiverter {
         guard isWanted else {
             return
         }
-        for device in devices.values {
+        for device in devices.values where device.isMouse {
             if device.featureIndex == nil {
                 askForFeatureIndex(device)
             } else {
@@ -101,6 +108,7 @@ final class ThumbButtonDiverter {
             onPress?(false, state.deviceID)
         }
         resend()
+        hardware.refresh()
     }
 
     /// Hands the button back to the mouse, so it types Cmd+Tab again.
@@ -110,7 +118,7 @@ final class ThumbButtonDiverter {
 
     private func add(_ device: IOHIDDevice) {
         let name = IOHIDDeviceGetProperty(device, kIOHIDProductKey as CFString) as? String ?? ""
-        guard let known = KnownDevice.matching(productName: name), known.type == .mouse else {
+        guard let known = KnownDevice.matching(productName: name) else {
             return
         }
 
@@ -130,13 +138,21 @@ final class ThumbButtonDiverter {
         )
         IOHIDDeviceScheduleWithRunLoop(device, CFRunLoopGetMain(), CFRunLoopMode.commonModes!.rawValue)
         IOHIDDeviceOpen(device, IOOptionBits(kIOHIDOptionsTypeNone))
-        askForFeatureIndex(state)
+        state.isMouse = known.type == .mouse
+        if state.isMouse && !readOnly { askForFeatureIndex(state) }
+        let session = MXSession(kind: known.type) { [weak self, weak state] index, command, params in
+            guard let self, let state else { return false }
+            return self.sendPacket(state, feature: index, command: command, params: params)
+        }
+        state.session = session
+        hardware.attach(session, id: known.id)
     }
 
     private func remove(_ device: IOHIDDevice) {
         guard let state = devices.removeValue(forKey: Self.key(device)) else {
             return
         }
+        if let session = state.session { hardware.detach(session, id: state.deviceID) }
         // The report buffer goes away with the state, so nothing may write
         // into it after this.
         IOHIDDeviceRegisterInputReportCallback(device, state.buffer, state.bufferSize, nil, nil)
@@ -173,11 +189,16 @@ final class ThumbButtonDiverter {
     }
 
     private func send(_ state: MouseState, feature: UInt8, function: UInt8, params: [UInt8]) {
+        _ = sendPacket(state, feature: feature, command: (function << 4) | Self.softwareID, params: params)
+    }
+
+    private func sendPacket(_ state: MouseState, feature: UInt8, command: UInt8, params: [UInt8]) -> Bool {
+        guard params.count <= 16 else { return false }
         var report = [UInt8](repeating: 0, count: 20)
         report[0] = Self.longReportID
         report[1] = Self.deviceIndex
         report[2] = feature
-        report[3] = (function << 4) | Self.softwareID
+        report[3] = command
         report.replaceSubrange(4..<(4 + params.count), with: params)
         let result = IOHIDDeviceSetReport(
             state.device,
@@ -189,6 +210,7 @@ final class ThumbButtonDiverter {
         if result != kIOReturnSuccess {
             Self.log.error("HID++ send failed: \(result, privacy: .public)")
         }
+        return result == kIOReturnSuccess
     }
 
     private func handle(report: [UInt8], from device: IOHIDDevice) {
@@ -199,6 +221,9 @@ final class ThumbButtonDiverter {
         guard report.count >= 8, report[0] == Self.longReportID else {
             return
         }
+
+        state.session?.receive(report)
+        guard state.isMouse, !readOnly else { return }
 
         // The mouse refused one of our requests, say because the button cannot
         // be diverted on this firmware or another app holds it.
@@ -288,6 +313,8 @@ private final class MouseState {
     let deviceID: String
     let bufferSize = 64
     let buffer: UnsafeMutablePointer<UInt8>
+    var session: MXSession?
+    var isMouse = false
     var featureIndex: UInt8?
     var isPressed = false
 

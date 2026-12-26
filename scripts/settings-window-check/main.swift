@@ -96,13 +96,23 @@ func runChecks() throws {
     let size = window?.contentView?.fittingSize ?? .zero
     expect(size.width > 100 && size.height > 100, "the view lays out at \(Int(size.width))x\(Int(size.height))")
 
+    let profileModel = SettingsViewModel(store: store, deviceRegistry: registry)
+    profileModel.profileSelection.wrappedValue = "example.editor"
+    profileModel.setAction(.shortcut(code: 8, modifiers: 1 << 20, label: "⌘C"), for: .forwardButton)
+    expect(profileModel.overrides.contains(.forwardButton), "the profile marks an override")
+    expectEqual(profileModel.actionsByTrigger[.forwardButton]?.shortcut?.label, "⌘C", "the shortcut label is shown")
+    profileModel.inherit(.forwardButton)
+    expect(!profileModel.overrides.contains(.forwardButton), "the arrow restores the global action")
+    profileModel.profileSelection.wrappedValue = ""
+    expectEqual(profileModel.actionsByTrigger[.forwardButton], .passThrough, "the default forward button remains native")
+
     print("What it offers")
     let viewModel = SettingsViewModel(store: store, deviceRegistry: registry)
     expectEqual(viewModel.selectedDeviceID, "mx-master-3", "it opens on the connected mouse")
     expectEqual(viewModel.devices.count, 2, "the mouse and the keyboard are both listed")
     expectEqual(viewModel.devices.first?.isConnected ?? false, true, "shown as connected")
     expectEqual(Trigger.selectable.map(\.displayName).joined(separator: ", "),
-                "Thumb Wheel Left, Thumb Wheel Right, Side Button, Thumb Button",
+                "Thumb Wheel Left, Thumb Wheel Right, Back Button, Forward Button, Middle Click, Thumb Button",
                 "all four controls are offered")
     expectEqual(viewModel.choices(for: .thumbWheelLeft).count, Action.selectable.count, "every action is offered")
     expect(viewModel.choices(for: .thumbWheelLeft).contains(.handyPTT), "Handy is one of them")

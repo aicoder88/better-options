@@ -35,6 +35,15 @@ final class SystemActionSender {
     /// `remappingEnabled` before touching a trigger.
     @discardableResult
     func perform(_ action: Action) -> Float? {
+        if let shortcut = action.shortcut {
+            guard let down = CGEvent(keyboardEventSource: nil, virtualKey: shortcut.code, keyDown: true),
+                  let up = CGEvent(keyboardEventSource: nil, virtualKey: shortcut.code, keyDown: false) else { return nil }
+            down.flags = CGEventFlags(rawValue: shortcut.modifiers)
+            up.flags = down.flags
+            down.post(tap: .cghidEventTap)
+            up.post(tap: .cghidEventTap)
+            return nil
+        }
         switch action {
         case .passThrough:
             return nil

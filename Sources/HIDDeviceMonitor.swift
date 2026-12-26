@@ -4,47 +4,28 @@ import os
 
 final class HIDDeviceMonitor {
     typealias Callback = () -> Void
-    typealias PTTButtonCallback = (_ isPressed: Bool, _ usage: UInt32, _ deviceID: String) -> Void
     typealias ThumbWheelCallback = (_ delta: Int, _ deviceID: String) -> Void
     typealias ConsumerKeyCallback = (_ usage: UInt32, _ isPressed: Bool, _ deviceID: String) -> Void
 
     private let manager: IOHIDManager
-    private let callbackQueue = DispatchQueue(label: "logiremap.hid-monitor")
     private let thumbWheelUsages: Set<UsageKey> = [
         UsageKey(page: UInt32(kHIDPage_Consumer), usage: UInt32(kHIDUsage_Csmr_ACPan)),
         UsageKey(page: UInt32(kHIDPage_Consumer), usage: UInt32(kHIDUsage_Csmr_ACPanLeft)),
         UsageKey(page: UInt32(kHIDPage_Consumer), usage: UInt32(kHIDUsage_Csmr_ACPanRight)),
     ]
-    /// Button numbers that count as "the side button".
-    ///
-    /// 4 is the thumb BACK button, and leaving it out is why holding it never
-    /// started dictation while the wheel worked fine: the Mac turns HID button
-    /// 4 into its own "back" (CGEvent button 3), which is exactly what
-    /// EventTapController already swallows; the two halves disagreed. 5 is
-    /// forward and stays out, so it keeps its own meaning. 6-16 are the extra
-    /// buttons this mouse family reports.
-    private let pttCandidateButtonUsages: Set<UInt32> = Set([UInt32(4)]).union(Set(UInt32(6)...UInt32(16)))
-    /// Some mice report the thumb back button on the consumer page as AC Back
-    /// rather than as a plain button number. Same button, same job.
-    private let pttConsumerUsages: Set<UInt32> = [UInt32(kHIDUsage_Csmr_ACBack)]
-    /// Every button this mouse sends is written to the system log, so a button
-    /// that reports a number nobody expected can be read off instead of
-    /// guessed at.
-    private static let log = Logger(subsystem: "com.purr.betteroptions", category: "hid")
+    private var buttonPresses: [Int64: UInt64] = [:]
     /// The function-row keys worth reporting. Anything else the keyboard sends
     /// is left alone rather than routed through the remap.
     private let keyboardConsumerUsages = Set(ConsumerKey.selectable)
 
     private var trackedDevices: [OpaquePointer: DeviceInfo] = [:]
     private let lock = NSLock()
+    private var lastWheelDelta = 0
     private var lastThumbWheelEventAt: UInt64 = 0
-    private var lastPTTDownAt: UInt64 = 0
-    private var lastObservedPTTUsage: UInt32?
     private var lastConsumerKeyEventAt: UInt64 = 0
     private var lastConsumerKeyUsage: UInt32?
 
     var onStateChange: Callback?
-    var onPTTButtonEvent: PTTButtonCallback?
     var onThumbWheelEvent: ThumbWheelCallback?
     var onConsumerKeyEvent: ConsumerKeyCallback?
 
@@ -121,18 +102,15 @@ final class HIDDeviceMonitor {
         }
     }
 
-    func sawRecentThumbWheelEvent(within seconds: TimeInterval) -> Bool {
-        recentEvent(lastThumbWheelEventAt, within: seconds)
-    }
-
-    func sawRecentPTTButtonPress(within seconds: TimeInterval) -> Bool {
-        recentEvent(lastPTTDownAt, within: seconds)
-    }
-
-    var lastObservedPTTButtonUsage: UInt32? {
+    func recentWheelDelta(within seconds: TimeInterval) -> Int? {
         lock.withLock {
-            lastObservedPTTUsage
+            recentEvent(lastThumbWheelEventAt, within: seconds) ? lastWheelDelta : nil
         }
+    }
+
+    func consumeButtonPress(_ number: Int64, within seconds: TimeInterval) -> Bool {
+        guard let timestamp = lock.withLock({ buttonPresses.removeValue(forKey: number) }) else { return false }
+        return recentEvent(timestamp, within: seconds)
     }
 
     private func recentEvent(_ timestamp: UInt64, within seconds: TimeInterval) -> Bool {
@@ -153,6 +131,7 @@ final class HIDDeviceMonitor {
         let info = DeviceInfo(
             productName: productName,
             known: known,
+            id: known.id,
             vendorID: propertyInt(kIOHIDVendorIDKey, device: device),
             productID: propertyInt(kIOHIDProductIDKey, device: device)
         )
@@ -189,30 +168,17 @@ final class HIDDeviceMonitor {
 
     private func recordInput(value: IOHIDValue) {
         let element = IOHIDValueGetElement(value)
+        let usage = UsageKey(page: IOHIDElementGetUsagePage(element), usage: IOHIDElementGetUsage(element))
+        guard usage.page == UInt32(kHIDPage_Button) || usage.page == UInt32(kHIDPage_Consumer) else { return }
         let device = IOHIDElementGetDevice(element)
         let deviceKey = OpaquePointer(Unmanaged.passUnretained(device).toOpaque())
-        // Which device sent this, not just what kind it is: the binding that
-        // fires has to be the one saved for the device the hand was on.
-        let known: KnownDevice? = lock.withLock {
-            trackedDevices[deviceKey]?.known
-        }
-        guard let known else {
-            return
-        }
-
-        let deviceType = known.type
-        let deviceID = known.id
-
-        let usage = UsageKey(
-            page: IOHIDElementGetUsagePage(element),
-            usage: IOHIDElementGetUsage(element)
-        )
+        guard let info = lock.withLock({ trackedDevices[deviceKey] }) else { return }
+        let deviceType = info.known.type
+        let deviceID = info.id
         let integerValue = IOHIDValueGetIntegerValue(value)
         let now = DispatchTime.now().uptimeNanoseconds
 
         var thumbWheelDelta: Int?
-        var shouldDispatchPTT = false
-        var pttUsage: UInt32?
         var consumerKeyUsage: UInt32?
 
         lock.withLock {
@@ -230,24 +196,18 @@ final class HIDDeviceMonitor {
                 consumerKeyUsage = usage.usage
 
             case .mouse:
-                if usage.page == UInt32(kHIDPage_Button)
-                    || (usage.page == UInt32(kHIDPage_Consumer) && !thumbWheelUsages.contains(usage)) {
-                    Self.log.info(
-                        "mouse input page \(usage.page, privacy: .public) usage \(usage.usage, privacy: .public) value \(integerValue, privacy: .public)"
-                    )
-                }
-
                 if thumbWheelUsages.contains(usage), integerValue != 0 {
+                    lastWheelDelta = integerValue
                     lastThumbWheelEventAt = now
                     thumbWheelDelta = integerValue
-                } else if (usage.page == UInt32(kHIDPage_Button) && pttCandidateButtonUsages.contains(usage.usage))
-                    || (usage.page == UInt32(kHIDPage_Consumer) && pttConsumerUsages.contains(usage.usage)) {
-                    lastObservedPTTUsage = usage.usage
-                    if integerValue != 0 {
-                        lastPTTDownAt = now
+                } else if integerValue != 0 {
+                    // HID buttons are one-based. Quartz numbers start at zero.
+                    if usage.page == UInt32(kHIDPage_Button), (3...5).contains(usage.usage) {
+                        buttonPresses[Int64(usage.usage) - 1] = now
+                    } else if usage.page == UInt32(kHIDPage_Consumer) {
+                        if usage.usage == UInt32(kHIDUsage_Csmr_ACBack) { buttonPresses[3] = now }
+                        if usage.usage == UInt32(kHIDUsage_Csmr_ACForward) { buttonPresses[4] = now }
                     }
-                    shouldDispatchPTT = true
-                    pttUsage = usage.usage
                 }
             }
         }
@@ -255,13 +215,6 @@ final class HIDDeviceMonitor {
         if let thumbWheelDelta {
             DispatchQueue.main.async { [weak self] in
                 self?.onThumbWheelEvent?(thumbWheelDelta, deviceID)
-            }
-        }
-
-        if shouldDispatchPTT, let pttUsage {
-            DispatchQueue.main.async { [weak self] in
-                self?.onPTTButtonEvent?(integerValue != 0, pttUsage, deviceID)
-                self?.onStateChange?()
             }
         }
 
@@ -335,6 +288,7 @@ final class HIDDeviceMonitor {
 private struct DeviceInfo {
     let productName: String
     let known: KnownDevice
+    let id: String
     let vendorID: Int?
     let productID: Int?
 }

@@ -9,21 +9,12 @@ final class MediaKeySender {
         static let soundDown = 1
     }
 
-    func sendVolumeUp() -> Float? {
-        if let volume = adjustSystemVolume(by: volumeStep) {
-            return volume
-        }
+    func sendVolumeUp() -> Float? { changeVolume(steps: 1) }
+    func sendVolumeDown() -> Float? { changeVolume(steps: -1) }
 
-        sendMediaKey(KeyCode.soundUp)
-        return currentSystemVolume()
-    }
-
-    func sendVolumeDown() -> Float? {
-        if let volume = adjustSystemVolume(by: -volumeStep) {
-            return volume
-        }
-
-        sendMediaKey(KeyCode.soundDown)
+    func changeVolume(steps: Int) -> Float? {
+        if let volume = adjustSystemVolume(by: volumeStep * Float(steps)) { return volume }
+        for _ in 0..<abs(steps) { sendMediaKey(steps > 0 ? KeyCode.soundUp : KeyCode.soundDown) }
         return currentSystemVolume()
     }
 

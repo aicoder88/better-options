@@ -43,6 +43,18 @@ struct Trigger: RawRepresentable, Hashable, Codable {
 
     static let thumbWheelLeft = Trigger(rawValue: "thumbWheelLeft")
     static let thumbWheelRight = Trigger(rawValue: "thumbWheelRight")
+    static let forwardButton = Trigger(rawValue: "forwardButton")
+    static let middleButton = Trigger(rawValue: "middleButton")
+
+    static func mouseButton(_ number: Int64) -> Trigger? {
+        switch number {
+        case 2: return .middleButton
+        case 3: return .sideButton
+        case 4: return .forwardButton
+        default: return nil
+        }
+    }
+
     static let sideButton = Trigger(rawValue: "sideButton")
     /// The gesture button under the thumb. It only reports holds while
     /// `ThumbButtonDiverter` has taken it over.
@@ -56,13 +68,15 @@ struct Trigger: RawRepresentable, Hashable, Codable {
     /// The mouse controls the settings window offers, in the order it shows
     /// them. Keyboard keys come from `ConsumerKey.selectable` instead, because
     /// they vary by keyboard.
-    static let selectable: [Trigger] = [.thumbWheelLeft, .thumbWheelRight, .sideButton, .thumbButton]
+    static let selectable: [Trigger] = [.thumbWheelLeft, .thumbWheelRight, .sideButton, .forwardButton, .middleButton, .thumbButton]
 
     var displayName: String {
         switch rawValue {
         case "thumbWheelLeft": return "Thumb Wheel Left"
         case "thumbWheelRight": return "Thumb Wheel Right"
-        case "sideButton": return "Side Button"
+        case "sideButton": return "Back Button"
+        case "forwardButton": return "Forward Button"
+        case "middleButton": return "Middle Click"
         case "thumbButton": return "Thumb Button"
         case "consumerKey": return usage.map(ConsumerKey.displayName(for:)) ?? "Keyboard Key"
         default: return rawValue
@@ -180,6 +194,19 @@ struct Action: RawRepresentable, Hashable, Codable {
     // the 0.2 app itself. They are not free to rename: a binding saved as
     // `volumeMute` has to still mean Toggle Mute here, or the key it is on
     // goes dead after the upgrade.
+    static func shortcut(code: UInt16, modifiers: UInt64, label: String) -> Action {
+        Action(rawValue: "key:\(code):\(modifiers):\(label)")
+    }
+
+    var shortcut: (code: UInt16, modifiers: UInt64, label: String)? {
+        guard rawValue.hasPrefix("key:") else { return nil }
+        let fields = rawValue.split(separator: ":", maxSplits: 3)
+        guard fields.count == 4, let code = UInt16(fields[1]), code < 128,
+              let flags = UInt64(fields[2]), flags & ~UInt64(0x1e0000) == 0,
+              ![54,55,56,57,58,59,60,61,62,63].contains(code) else { return nil }
+        return (code, flags, String(fields[3]))
+    }
+
     static let passThrough = Action(rawValue: "passthrough")
     static let volumeUp = Action(rawValue: "volumeUp")
     static let volumeDown = Action(rawValue: "volumeDown")
@@ -213,7 +240,7 @@ struct Action: RawRepresentable, Hashable, Codable {
     /// dictation apps that came before Handy (GVoice and earlier) still start
     /// dictation.
     var isPushToTalk: Bool {
-        rawValue.hasSuffix("PTT")
+        !rawValue.hasPrefix("key:") && rawValue.hasSuffix("PTT")
     }
 
     /// Whether this build can actually carry the action out.
@@ -227,7 +254,7 @@ struct Action: RawRepresentable, Hashable, Codable {
             return true
         }
 
-        return self != .passThrough && Action.selectable.contains(self)
+        return shortcut != nil || (self != .passThrough && Action.selectable.contains(self))
     }
 
     var displayName: String {
@@ -243,7 +270,7 @@ struct Action: RawRepresentable, Hashable, Codable {
         case .nextTrack: return "Next Track"
         case .handyPTT: return "Handy Push-to-Talk"
         case .previousApp: return "Switch to Last App"
-        default: return rawValue
+        default: return shortcut?.label ?? rawValue
         }
     }
 
@@ -278,6 +305,7 @@ struct Settings: Hashable, Codable {
     static let defaultWheelSensitivity = 1
     static let wheelSensitivityChoices = [1, 2, 3, 4, 5]
 
+    var profiles: [String: [TriggerBinding]] = [:]
     var bindings: [TriggerBinding]
     var enabled: Bool
     var version: Int
@@ -329,6 +357,7 @@ struct Settings: Hashable, Codable {
     }
 
     private enum CodingKeys: String, CodingKey {
+        case profiles
         case bindings
         case enabled
         case version
@@ -338,6 +367,7 @@ struct Settings: Hashable, Codable {
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
+        profiles = try container.decodeIfPresent([String: [TriggerBinding]].self, forKey: .profiles) ?? [:]
         bindings = try container.decode([TriggerBinding].self, forKey: .bindings)
         enabled = try container.decode(Bool.self, forKey: .enabled)
         version = try container.decode(Int.self, forKey: .version)
@@ -349,6 +379,7 @@ struct Settings: Hashable, Codable {
 
     func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
+        if !profiles.isEmpty { try container.encode(profiles, forKey: .profiles) }
         try container.encode(bindings, forKey: .bindings)
         try container.encode(enabled, forKey: .enabled)
         try container.encode(version, forKey: .version)
@@ -450,11 +481,35 @@ final class SettingsStore {
 
     /// What a control does on a given mouse. A control nobody has bound is left
     /// alone.
-    func action(for trigger: Trigger, deviceID: String) -> Action {
-        settings.bindings.first(where: { $0.deviceID == deviceID && $0.trigger == trigger })?.action ?? .passThrough
+    var activeApp = ""
+
+    func resolved(_ trigger: Trigger, deviceID: String) -> Action {
+        action(for: trigger, deviceID: deviceID, app: activeApp)
     }
 
-    func setAction(_ action: Action, for trigger: Trigger, deviceID: String) {
+    func override(for trigger: Trigger, deviceID: String, app: String) -> Action? {
+        settings.profiles[app]?.first { $0.deviceID == deviceID && $0.trigger == trigger }?.action
+    }
+
+    func action(for trigger: Trigger, deviceID: String, app: String = "") -> Action {
+        if let action = override(for: trigger, deviceID: deviceID, app: app) { return action }
+        return settings.bindings.first(where: { $0.deviceID == deviceID && $0.trigger == trigger })?.action ?? .passThrough
+    }
+
+    func clearOverrides(app: String, deviceID: String, trigger: Trigger? = nil) {
+        guard !app.isEmpty else { return }
+        settings.profiles[app]?.removeAll { $0.deviceID == deviceID && (trigger == nil || trigger == $0.trigger) }
+        if settings.profiles[app]?.isEmpty == true { settings.profiles[app] = nil }
+        persist()
+    }
+
+    func setAction(_ action: Action, for trigger: Trigger, deviceID: String, app: String = "") {
+        if !app.isEmpty {
+            settings.profiles[app]?.removeAll { $0.deviceID == deviceID && $0.trigger == trigger }
+            settings.profiles[app, default: []].append(.init(deviceID: deviceID, trigger: trigger, action: action))
+            persist()
+            return
+        }
         if let index = settings.bindings.firstIndex(where: { $0.deviceID == deviceID && $0.trigger == trigger }) {
             guard settings.bindings[index].action != action else {
                 return

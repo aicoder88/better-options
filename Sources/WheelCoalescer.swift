@@ -47,7 +47,7 @@ final class WheelCoalescer {
     private var carriedDeviceID: String?
 
     /// One tick off the wheel.
-    func add(direction: Direction, deviceID: String) {
+    func add(direction: Direction, deviceID: String, immediate: Bool = false) {
         if ticks == 0, carriedDirection != direction || carriedDeviceID != deviceID {
             carried = 0
         }
@@ -61,6 +61,17 @@ final class WheelCoalescer {
         self.deviceID = deviceID
         ticks += 1
 
+        // Give volume instant feedback once a whole step is available.
+        if immediate {
+            guard carried + ticks >= max(1, sensitivity) else {
+                // Preserve a partial step without starting a delay.
+                flush()
+                return
+            }
+            flush()
+            scheduleFlush?()
+            return
+        }
         if isFirstOfFlick {
             scheduleFlush?()
         }

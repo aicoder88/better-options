@@ -58,9 +58,12 @@ final class KeyboardLockHUD {
     }
 
     func show(lockingApp: String) {
-        titleLabel.stringValue = "Mouse dictation is blocked"
-        bodyLabel.stringValue = "\(lockingApp) has a password box selected. Click somewhere else in \(lockingApp), then hold the button again."
+        show(title: "Mouse dictation is blocked", message: "\(lockingApp) has a password box selected. Click somewhere else in \(lockingApp), then hold the button again.")
+    }
 
+    func show(title: String, message: String) {
+        titleLabel.stringValue = title
+        bodyLabel.stringValue = message
         if let screen = NSScreen.main ?? NSScreen.screens.first {
             let visible = screen.visibleFrame
             panel.setFrameOrigin(NSPoint(

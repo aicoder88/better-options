@@ -16,16 +16,22 @@ final class AppCoordinator: NSObject {
     private let volumeHUDController = VolumeHUDController()
     private let keyboardLockWatch = KeyboardLockWatch()
     private let keyboardLockHUD = KeyboardLockHUD()
+    private lazy var batteryHUD = KeyboardLockHUD()
+    private var wheelDeadline: DispatchWorkItem?
+    private var fastVolume = false
     private let wheelCoalescer = WheelCoalescer()
     private lazy var systemActionSender = SystemActionSender(mediaKeySender: mediaKeySender)
     private lazy var eventTapController = EventTapController(deviceMonitor: deviceMonitor)
     private lazy var settingsWindowController = SettingsWindowController(
         store: settingsStore,
-        deviceRegistry: deviceRegistry
+        deviceRegistry: deviceRegistry,
+        hardware: thumbButton.hardware
     )
 
+    private lazy var regularIcon = Self.menuBarIcon()
     private var statusItem: NSStatusItem?
     private var statusMenu: NSMenu?
+    private var quickItem: NSMenuItem?
     private var deviceStatusItem: NSMenuItem?
     private var remapToggleItem: NSMenuItem?
     private var permissionsItem: NSMenuItem?
@@ -90,7 +96,7 @@ final class AppCoordinator: NSObject {
     func releaseHeldControls() {
         holdingTrigger = nil
         holdingDeviceID = nil
-        wheelCoalescer.reset()
+        resetWheel()
         handy.releaseHold()
     }
 
@@ -99,6 +105,18 @@ final class AppCoordinator: NSObject {
     /// comes back.
     private func observeSystemEvents() {
         let center = NSWorkspace.shared.notificationCenter
+        settingsStore.activeApp = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? ""
+        let focus = center.addObserver(forName: NSWorkspace.didActivateApplicationNotification,
+                                       object: nil, queue: .main) { [weak self] note in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+                self.resetWheel()
+                self.settingsStore.activeApp = app?.bundleIdentifier ?? ""
+                self.syncThumbButton()
+            }
+        }
+        systemObservers.append(focus)
         let names: [Notification.Name] = [
             NSWorkspace.willSleepNotification,
             NSWorkspace.willPowerOffNotification,
@@ -167,12 +185,17 @@ final class AppCoordinator: NSObject {
             return
         }
 
-        if !settingsStore.action(for: holdingTrigger, deviceID: holdingDeviceID).isPushToTalk {
+        if !settingsStore.resolved(holdingTrigger, deviceID: holdingDeviceID).isPushToTalk {
             releaseHeldControls()
         }
     }
 
     private func wireCallbacks() {
+        thumbButton.hardware.onChange = { [weak self] in self?.updateBatteryTitle() }
+        thumbButton.hardware.onLow = { [weak self] id in
+            let model = KnownDevice.all.first { $0.id == id }?.model ?? id
+            self?.batteryHUD.show(title: "\(model) battery is low", message: "Connect a charging cable soon.")
+        }
         deviceMonitor.onStateChange = { [weak self] in
             self?.syncDeviceRegistry()
             self?.releaseHeldControlsIfDeviceGone()
@@ -180,6 +203,7 @@ final class AppCoordinator: NSObject {
         }
 
         settingsStore.onChange = { [weak self] in
+            self?.resetWheel()
             self?.releaseHeldControlsIfUnbound()
             self?.updateMenu()
         }
@@ -193,13 +217,13 @@ final class AppCoordinator: NSObject {
         }
 
         wheelCoalescer.scheduleFlush = { [weak self] in
-            // Long enough to gather one flick, short enough that the volume
-            // still moves the moment the wheel does.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) {
-                MainActor.assumeIsolated {
-                    self?.wheelCoalescer.flush()
-                }
+            guard let self, self.wheelDeadline == nil else { return }
+            let work = DispatchWorkItem { [weak self] in
+                self?.wheelDeadline = nil
+                self?.wheelCoalescer.flush()
             }
+            self.wheelDeadline = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + (self.fastVolume ? 0.016 : 0.03), execute: work)
         }
 
         wheelCoalescer.onBatch = { [weak self] batch in
@@ -216,17 +240,9 @@ final class AppCoordinator: NSObject {
             }
         }
 
-        deviceMonitor.onPTTButtonEvent = { [weak self] pressed, _, deviceID in
-            guard let self, self.remappingEnabled else {
-                return
-            }
-            // The click already went through to the apps (it beat the mouse's
-            // own report), so the button has done its one thing.
-            if pressed, self.eventTapController.sideButtonPressReachedApps {
-                return
-            }
-
-            self.fireHoldTrigger(.sideButton, pressed: pressed, deviceID: deviceID)
+        eventTapController.onButton = { [weak self] trigger, pressed in
+            guard let self else { return }
+            self.fireHoldTrigger(trigger, pressed: pressed, deviceID: self.currentDeviceID())
         }
 
         thumbButton.onPress = { [weak self] pressed, deviceID in
@@ -253,26 +269,22 @@ final class AppCoordinator: NSObject {
                 return false
             }
 
-            return self.keyboardAction(for: usage).isSupported
+            let action = self.keyboardAction(for: usage)
+            return action.isSupported && (!action.isPushToTalk || self.handy.isReady)
         }
 
-        eventTapController.shouldHandleThumbWheel = { [weak self] in
+        eventTapController.shouldHandleThumbWheel = { [weak self] delta in
+            guard let self else { return false }
+            let action = self.action(for: self.wheelTrigger(for: delta > 0 ? .right : .left))
+            return action.isSupported && (!action.isPushToTalk || self.handy.isReady)
+        }
+
+        eventTapController.shouldHandleSideButton = { [weak self] trigger in
             guard let self else {
                 return false
             }
 
-            let deviceID = self.currentDeviceID()
-            return [Trigger.thumbWheelLeft, .thumbWheelRight].contains {
-                self.settingsStore.action(for: $0, deviceID: deviceID).isSupported
-            }
-        }
-
-        eventTapController.shouldHandleSideButton = { [weak self] in
-            guard let self else {
-                return false
-            }
-
-            let sideButtonAction = self.action(for: .sideButton)
+            let sideButtonAction = self.action(for: trigger)
             guard sideButtonAction.isSupported else {
                 return false
             }
@@ -308,11 +320,11 @@ final class AppCoordinator: NSObject {
     }
 
     private func action(for trigger: Trigger) -> Action {
-        settingsStore.action(for: trigger, deviceID: currentDeviceID())
+        settingsStore.resolved(trigger, deviceID: currentDeviceID())
     }
 
     private func keyboardAction(for usage: UInt32) -> Action {
-        settingsStore.action(for: .consumerKey(usage), deviceID: currentKeyboardID())
+        settingsStore.resolved(.consumerKey(usage), deviceID: currentKeyboardID())
     }
 
     /// Fires whatever a tap-like control is bound to — a wheel tick or a key
@@ -320,7 +332,7 @@ final class AppCoordinator: NSObject {
     /// a tap has no separate release to end the hold on.
     private func fireMomentaryTrigger(_ trigger: Trigger, deviceID: String? = nil) {
         let bindingDeviceID = deviceID ?? currentDeviceID()
-        let action = settingsStore.action(for: trigger, deviceID: bindingDeviceID)
+        let action = settingsStore.resolved(trigger, deviceID: bindingDeviceID)
 
         if action.isPushToTalk {
             guard handy.isReady else {
@@ -340,20 +352,28 @@ final class AppCoordinator: NSObject {
     /// One tick of the thumb wheel.
     ///
     /// Dictation is never held back for a moment: waiting for the flick to
-    /// finish would mean the microphone opening late. Everything else is
-    /// gathered up so one flick moves the volume once and draws the volume
-    /// window once.
+    /// finish would mean the microphone opening late. Volume responds on the
+    /// first whole step and combines subsequent steps in the same frame.
     private func handleWheelTick(direction: WheelCoalescer.Direction, deviceID: String) {
         let trigger = wheelTrigger(for: direction)
 
-        if settingsStore.action(for: trigger, deviceID: deviceID).isPushToTalk {
-            wheelCoalescer.reset()
+        let action = settingsStore.resolved(trigger, deviceID: deviceID)
+        if action.isPushToTalk {
+            resetWheel()
             fireMomentaryTrigger(trigger, deviceID: deviceID)
             return
         }
 
+        fastVolume = action == .volumeUp || action == .volumeDown
         wheelCoalescer.sensitivity = settingsStore.wheelSensitivity
-        wheelCoalescer.add(direction: direction, deviceID: deviceID)
+        wheelCoalescer.add(direction: direction, deviceID: deviceID,
+                           immediate: fastVolume && wheelDeadline == nil)
+    }
+
+    private func resetWheel() {
+        wheelDeadline?.cancel()
+        wheelDeadline = nil
+        wheelCoalescer.reset()
     }
 
     /// Which saved binding a way of the wheel reads, with the swap applied.
@@ -371,22 +391,23 @@ final class AppCoordinator: NSObject {
     /// A whole flick of the wheel: the action fires once per step, and the
     /// volume window is drawn once, showing where the volume ended up.
     private func fireWheelBatch(_ batch: WheelCoalescer.Batch) {
-        let action = settingsStore.action(for: wheelTrigger(for: batch.direction), deviceID: batch.deviceID)
+        let action = settingsStore.resolved(wheelTrigger(for: batch.direction), deviceID: batch.deviceID)
 
         guard action.isSupported, !action.isPushToTalk else {
             return
         }
 
-        // A second Cmd+Tab goes straight back, so a flick switches apps once.
-        let steps = action == .previousApp ? 1 : batch.steps
-        var volume: Float?
-        for _ in 0..<steps {
-            volume = systemActionSender.perform(action) ?? volume
+        if action == .volumeUp || action == .volumeDown {
+            let steps = action == .volumeUp ? batch.steps : -batch.steps
+            if let volume = mediaKeySender.changeVolume(steps: steps) {
+                volumeHUDController.show(volume: volume)
+            }
+            return
         }
 
-        if let volume {
-            volumeHUDController.show(volume: volume)
-        }
+        // A second Cmd+Tab goes straight back, so a flick switches apps once.
+        let steps = action == .previousApp ? 1 : batch.steps
+        for _ in 0..<steps { systemActionSender.perform(action) }
     }
 
     /// The settings file could not be written.
@@ -426,15 +447,16 @@ final class AppCoordinator: NSObject {
         // if Handy just quit or the control was rebound mid-hold: otherwise the
         // recording never ends, or a second dictation button cuts it short.
         guard pressed else {
-            if holdingTrigger == trigger {
+            if holdingTrigger == trigger, holdingDeviceID == deviceID {
                 holdingTrigger = nil
                 holdingDeviceID = nil
                 handy.releaseHold()
+                syncThumbButton()
             }
             return
         }
 
-        let buttonAction = settingsStore.action(for: trigger, deviceID: deviceID)
+        let buttonAction = settingsStore.resolved(trigger, deviceID: deviceID)
 
         guard buttonAction.isPushToTalk else {
             if let volume = systemActionSender.perform(buttonAction) {
@@ -506,7 +528,7 @@ final class AppCoordinator: NSObject {
         // A fixed square slot, the width 0.2 took. Left to size itself the
         // slot grows with the icon and shoves everything else along the bar.
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        item.button?.image = Self.menuBarIcon()
+        item.button?.image = regularIcon
         item.button?.imagePosition = .imageOnly
         item.button?.imageScaling = .scaleProportionallyDown
         item.button?.title = ""
@@ -555,6 +577,12 @@ final class AppCoordinator: NSObject {
         menu.addItem(accessibilitySettingsItem)
         self.accessibilitySettingsItem = accessibilitySettingsItem
 
+        let quick = NSMenuItem(title: "", action: #selector(quickSwitch), keyEquivalent: "")
+        quick.target = self
+        quick.isHidden = true
+        quickItem = quick
+        menu.addItem(quick)
+        menu.addItem(.separator())
         let quitItem = NSMenuItem(title: "Quit Better Options", action: #selector(quitApp), keyEquivalent: "q")
         quitItem.target = self
         menu.addItem(quitItem)
@@ -567,6 +595,8 @@ final class AppCoordinator: NSObject {
     /// as a job only while Handy is open, the same rule the side button uses.
     private func syncThumbButton() {
         let action = self.action(for: .thumbButton)
+        // Preserve the release even when the new app has no thumb mapping.
+        if holdingTrigger == .thumbButton && handy.isHolding { return }
         thumbButton.isWanted = remappingEnabled
             && action.isSupported
             && (!action.isPushToTalk || handy.isReady || handy.isRestarting)
@@ -578,13 +608,37 @@ final class AppCoordinator: NSObject {
         thumbButton.stop()
     }
 
+    @objc private func quickSwitch() {
+        guard let target = thumbButton.hardware.quickTarget else { return }
+        releaseHeldControls()
+        thumbButton.hardware.switchBoth(mouse: target.mouse, keyboard: target.keyboard)
+        batteryHUD.show(title: "Easy-Switch", message: thumbButton.hardware.switchNotice)
+    }
+
+    private func updateBatteryTitle() {
+        if let target = thumbButton.hardware.quickTarget {
+            quickItem?.title = "Switch mouse to \(target.mouse + 1) and keyboard to \(target.keyboard + 1)"
+            quickItem?.isHidden = false
+        } else {
+            quickItem?.isHidden = true
+        }
+        let devices = deviceRegistry.connected.map { device -> String in
+            guard let state = thumbButton.hardware.states[device.id], state.battery != nil else { return device.name }
+            return "\(device.name) \(state.batteryLabel)"
+        }
+        deviceStatusItem?.title = devices.isEmpty ? "No devices detected" : devices.joined(separator: "  ·  ")
+        let low = thumbButton.hardware.states.values.contains(where: { $0.low })
+        statusItem?.button?.image = low ? NSImage(systemSymbolName: "battery.25", accessibilityDescription: "Low battery") : regularIcon
+        statusItem?.button?.toolTip = deviceStatusItem?.title
+    }
+
     private func updateMenu() {
         syncThumbButton()
         let accessibilityGranted = eventTapController.hasAccessibilityPermission
         let inputMonitoringGranted = deviceMonitor.hasInputMonitoring
         let tapReady = eventTapController.isTapInstalled
 
-        deviceStatusItem?.title = deviceMonitor.activeDeviceDisplayName.map { "Devices: \($0)" } ?? "No devices detected"
+        updateBatteryTitle()
         deviceStatusItem?.toolTip = deviceMonitor.hasMatchedDevice ? "Device connected" : "No matched device detected"
 
         // The line says what picking it will do, which is how 0.2 read.
@@ -648,6 +702,7 @@ final class AppCoordinator: NSObject {
     @objc
     private func openSettings() {
         syncDeviceRegistry()
+        thumbButton.hardware.refresh()
         settingsWindowController.show()
     }
 
