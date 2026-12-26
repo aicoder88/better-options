@@ -6,6 +6,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         coordinator = AppCoordinator()
+        if CommandLine.arguments.contains("--check-startup") {
+            coordinator?.checkStartup()
+            return
+        }
         coordinator?.start()
         quitCleanlyOnTerminationSignal()
     }

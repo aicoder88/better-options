@@ -30,6 +30,7 @@ final class AppCoordinator: NSObject {
 
     private lazy var regularIcon = Self.menuBarIcon()
     private var statusItem: NSStatusItem?
+    private weak var statusButton: NSStatusBarButton?
     private var statusMenu: NSMenu?
     private var quickItem: NSMenuItem?
     private var deviceStatusItem: NSMenuItem?
@@ -66,6 +67,21 @@ final class AppCoordinator: NSObject {
         }
     }
 
+    /// Exercise the actual menu and read existing grants without starting
+    /// remapping, opening a device, changing settings or prompting the user.
+    func checkStartup() {
+        buildMenu()
+        finishMenuSetup(startHardware: false)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [self] in
+            let menuReady = statusButton?.image != nil && statusItem?.menu === statusMenu
+            let accessibility = eventTapController.hasAccessibilityPermission
+            let monitoring = deviceMonitor.hasInputMonitoring
+            NSLog("BetterOptions startup check menu=%d accessibility=%d monitoring=%d",
+                  Int32(menuReady ? 1 : 0), Int32(accessibility ? 1 : 0), Int32(monitoring ? 1 : 0))
+            NSApp.terminate(nil)
+        }
+    }
+
     func start() {
         settingsStore.load()
 
@@ -79,12 +95,12 @@ final class AppCoordinator: NSObject {
 
         handy.refreshConfiguration()
         deviceMonitor.start()
-        thumbButton.start()
         startKeyboardLockWatch()
         requestAccessibilityPermissionsIfNeeded()
         eventTapController.start()
 
         updateMenu()
+        finishMenuSetup(startHardware: true)
     }
 
     /// Lets go of anything being held down — dictation above all.
@@ -537,12 +553,7 @@ final class AppCoordinator: NSObject {
         // A fixed square slot, the width 0.2 took. Left to size itself the
         // slot grows with the icon and shoves everything else along the bar.
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        item.button?.image = regularIcon
-        item.button?.imagePosition = .imageOnly
-        item.button?.imageScaling = .scaleProportionallyDown
-        item.button?.title = ""
         statusItem = item
-
         let menu = NSMenu()
         statusMenu = menu
 
@@ -595,8 +606,20 @@ final class AppCoordinator: NSObject {
         let quitItem = NSMenuItem(title: "Quit Better Options", action: #selector(quitApp), keyEquivalent: "q")
         quitItem.target = self
         menu.addItem(quitItem)
+    }
 
-        item.menu = menu
+    private func finishMenuSetup(startHardware: Bool) {
+        // Allow AppKit to finish laying out its initial status item snapshots
+        // before assigning the button or connecting the synchronous HID driver.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+            guard let self else { return }
+            self.statusItem?.menu = self.statusMenu
+            self.statusButton = self.statusItem?.button
+            self.statusButton?.imagePosition = .imageOnly
+            self.statusButton?.imageScaling = .scaleProportionallyDown
+            self.updateBatteryTitle()
+            if startHardware { self.thumbButton.start() }
+        }
     }
 
     /// The thumb button is only taken off the mouse while it has a job here;
@@ -641,8 +664,8 @@ final class AppCoordinator: NSObject {
         }
         deviceStatusItem?.title = devices.isEmpty ? "No devices detected" : devices.joined(separator: "  ·  ")
         let low = thumbButton.hardware.states.values.contains(where: { $0.low })
-        statusItem?.button?.image = low ? NSImage(systemSymbolName: "battery.25", accessibilityDescription: "Low battery") : regularIcon
-        statusItem?.button?.toolTip = deviceStatusItem?.title
+        statusButton?.image = low ? NSImage(systemSymbolName: "battery.25", accessibilityDescription: "Low battery") : regularIcon
+        statusButton?.toolTip = deviceStatusItem?.title
     }
 
     private func updateMenu() {

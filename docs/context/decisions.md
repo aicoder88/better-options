@@ -1,5 +1,11 @@
 # Decisions
 
+## 2026-12-26: Apple Development signing depends on input access
+
+The owner approved testing the Apple Development certificate for Better Options and keeping the working version if mouse or keyboard access fails. macOS accepted the Apple Team ID for Shortcuts. Launch Services reported neither Accessibility nor Input Monitoring for that signature. The original local signature retained both grants. Keep the two builds separate until a fresh check confirms both permissions for the Apple-signed copy.
+
+The explicit migration verifies the selected Apple certificate on both copies and checks the service after launch. A normal local update still requires the installed signing identity.
+
 ## 2026-09-12 — Builds are signed with a fixed local identity, not ad-hoc
 
 Every build used to be signed ad-hoc (`codesign --sign -`), which gives the app a

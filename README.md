@@ -70,6 +70,14 @@ This installs `BetterOptions.app` to `/Applications` and registers a launch agen
 > the build script falls back to ad-hoc and prints a warning; then the
 > permissions do have to be granted again, as described under Troubleshooting.
 
+### Startup checks and Apple Development signing
+
+The menu waits for the initial AppKit layout before attaching its icon and starting Bluetooth discovery. Run `sh scripts/check-startup.sh /Applications/BetterOptions.app --local-only` to check the menu and the installed local build’s input permissions. This mode reports missing Shortcuts registration separately. The app starts a temporary menu without remapping, sending hardware commands or requesting new access. The check uses Launch Services so terminal permissions cannot mask a denial.
+
+The local certificate has no Apple Team ID. For Shortcuts registration, set `BETTER_OPTIONS_SIGNING_IDENTITY` to the approved Apple Development certificate fingerprint and use `sh scripts/build_app_bundle.sh --apple-development`. The separate build stays in `dist/AppleDevelopment/BetterOptions.app` outside Git.
+
+Before switching, check that build with `sh scripts/check-startup.sh dist/AppleDevelopment/BetterOptions.app`. A missing grant requires owner action in macOS Privacy & Security. Keep the existing app running until the new build passes. For an explicitly approved migration, `sh scripts/update-local.sh --apple-development` verifies the selected Apple identity and checks the candidate before unloading the old service. It checks both the installed permissions and the actual login process after startup. A failed post-install check invokes rollback. Use the same Apple identity for subsequent upgrades.
+
 ### If an upgrade refuses the signature
 
 An existing, loaded login service uses the verified updater. The new bundle must satisfy the installed app’s signing requirement. An ad hoc build may require the exact previous executable. Granting permissions again cannot resolve a signature mismatch.
