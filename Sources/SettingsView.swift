@@ -58,7 +58,6 @@ final class SettingsViewModel: ObservableObject {
 
     func inherit(_ trigger: Trigger) {
         store.clearOverrides(app: profile, deviceID: selectedDeviceID, trigger: trigger)
-        reloadActions()
     }
 
     private let store: SettingsStore
@@ -111,7 +110,6 @@ final class SettingsViewModel: ObservableObject {
             get: { [weak self] in self?.wheelSensitivity ?? Settings.defaultWheelSensitivity },
             set: { [weak self] value in
                 self?.store.wheelSensitivity = value
-                self?.reloadActions()
             }
         )
     }
@@ -122,7 +120,6 @@ final class SettingsViewModel: ObservableObject {
             get: { [weak self] in self?.reverseWheel ?? false },
             set: { [weak self] value in
                 self?.store.reverseWheel = value
-                self?.reloadActions()
             }
         )
     }
@@ -173,7 +170,6 @@ final class SettingsViewModel: ObservableObject {
 
     func setAction(_ action: Action, for trigger: Trigger) {
         store.setAction(action, for: trigger, deviceID: selectedDeviceID, app: profile)
-        reloadActions()
     }
 
     /// Puts every control back to what a fresh install would do: the wheel on
@@ -181,7 +177,6 @@ final class SettingsViewModel: ObservableObject {
     func resetToDefaults() {
         if profile.isEmpty { store.resetToDefaults(deviceID: selectedDeviceID) }
         else { store.clearOverrides(app: profile, deviceID: selectedDeviceID) }
-        refresh()
     }
 
     private func reloadActions() {

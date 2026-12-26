@@ -23,26 +23,41 @@ func testEvents() {
                          mouseCursorPosition: .zero, mouseButton: .center)!
     button.setIntegerValueField(.mouseEventButtonNumber, value: 3)
     var releases = [Int64]()
-    monitor.onButtonRelease = { number, _ in releases.append(number) }
+    let first = UUID(), second = UUID()
+    monitor.onButtonRelease = { number, _, _ in releases.append(number) }
     var actions = 0
-    tap.onButton = { _, _ in actions += 1 }
+    tap.onButton = { _, _, _ in actions += 1 }
     precondition(tap.handle(type: .otherMouseDown, event: button) != nil)
-    monitor.recordButton(3, pressed: true, deviceID: "test")
+    monitor.recordButton(3, pressed: true, deviceID: "test", owner: first)
     precondition(tap.handle(type: .otherMouseUp, event: button) != nil)
-    monitor.recordButton(3, pressed: false, deviceID: "test")
+    monitor.recordButton(3, pressed: false, deviceID: "test", owner: first)
     precondition(monitor.consumeButtonPress(3, within: 1) == nil && actions == 0 && releases == [3])
     tap.shouldHandleSideButton = { _, held in !held }
-    monitor.recordButton(3, pressed: true, deviceID: "test")
-    monitor.recordButton(3, pressed: false, deviceID: "test")
+    monitor.recordButton(3, pressed: true, deviceID: "test", owner: first)
+    monitor.recordButton(3, pressed: false, deviceID: "test", owner: first)
     precondition(tap.handle(type: .otherMouseDown, event: button) == nil && actions == 1)
     precondition(tap.handle(type: .otherMouseUp, event: button) == nil)
     tap.shouldHandleSideButton = { _, held in held }
-    monitor.recordButton(3, pressed: true, deviceID: "test")
+    monitor.recordButton(3, pressed: true, deviceID: "test", owner: first)
     precondition(tap.handle(type: .otherMouseDown, event: button) == nil)
     _ = tap.handle(type: .tapDisabledByTimeout, event: button)
     precondition(actions == 4)
     precondition(tap.handle(type: .otherMouseUp, event: button) == nil)
     precondition(tap.handle(type: .otherMouseDown, event: button) != nil)
+    monitor.recordButton(3, pressed: true, deviceID: "test", owner: first)
+    monitor.recordButton(3, pressed: false, deviceID: "test", owner: second)
+    let press = monitor.consumeButtonPress(3, within: 1)
+    precondition(press?.state == .held && press?.owner == first)
+    var disconnected: UUID?
+    monitor.onDisconnect = { disconnected = $0 }
+    monitor.recordButton(3, pressed: true, deviceID: "test", owner: first)
+    monitor.disconnect(first)
+    precondition(disconnected == first && monitor.consumeButtonPress(3, within: 1) == nil)
+    monitor.recordConsumerPress(0xe9)
+    monitor.recordConsumerPress(0xea)
+    precondition(monitor.consumeConsumerPress(0xe9, within: 1))
+    precondition(!monitor.consumeConsumerPress(0xe9, within: 1))
+    precondition(monitor.consumeConsumerPress(0xea, within: 1))
     print("10,000 pass-through events, zero extra references. Independent button pairing passed.")
 }
 
@@ -283,6 +298,20 @@ func testDevices() {
     hardware.detach(keys.session)
     hardware.switchBoth(pair)
     precondition(releases == 1 && hardware.quickTarget == nil && hardware.states["k"] == nil)
+    let reconnect = SimulatedDevice(.keyboard)
+    hardware.attach(reconnect.session, id: "k2", model: "mx-keys-s", serial: "K")
+    reconnect.respond()
+    precondition(reconnect.session.status.low && warnings == 2, "Repeated warning on reconnect")
+    let twin = SimulatedDevice(.keyboard)
+    hardware.attach(twin.session, id: "k3", model: "mx-keys-s", serial: "K")
+    twin.respond()
+    reconnect.session.pollBattery()
+    reconnect.respond()
+    precondition(warnings == 3)
+    hardware.detach(twin.session)
+    reconnect.session.pollBattery()
+    reconnect.respond()
+    precondition(warnings == 3)
     print("Device discovery, battery warnings, DPI, SmartShift, Fn, backlight, readback and separate host slots passed.")
 }
 

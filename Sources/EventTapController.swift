@@ -23,7 +23,8 @@ final class EventTapController {
     /// through as a browser-back click." The caller decides what "ready"
     /// means per action (Handy only says yes while it's actually running).
     var shouldHandleSideButton: ((Trigger, Bool) -> Bool)?
-    var onButton: ((Trigger, Bool) -> Void)?
+    var onButton: ((Trigger, Bool, UUID) -> Void)?
+    private var owners: [Int64: UUID] = [:]
 
     /// Asked before swallowing a function-row key on the keyboard: true means
     /// that key has been pointed at something other than what it is printed
@@ -105,7 +106,9 @@ final class EventTapController {
         case .tapDisabledByTimeout, .tapDisabledByUserInput:
             // Stop the hold now. A later Quartz up must still match its down.
             for button in sideButtonPairing.swallowedButtons {
-                if let trigger = Trigger.mouseButton(button) { onButton?(trigger, false) }
+                if let trigger = Trigger.mouseButton(button), let owner = owners.removeValue(forKey: button) {
+                    onButton?(trigger, false, owner)
+                }
             }
             if let eventTap {
                 CGEvent.tapEnable(tap: eventTap, enable: true)
@@ -148,7 +151,7 @@ final class EventTapController {
             return Unmanaged.passUnretained(event)
         }
         let swallowed = mediaPairing.swallow(usage, flags: data1) {
-            isEnabled && deviceMonitor.sawRecentConsumerKey(usage, within: 0.2)
+            deviceMonitor.consumeConsumerPress(usage, within: 0.2) && isEnabled
                 && (shouldHandleConsumerKey?(usage) ?? false)
         }
         return swallowed ? nil : Unmanaged.passUnretained(event)
@@ -211,9 +214,11 @@ final class EventTapController {
             pressed: pressed
         ) {
             guard let physical, isEnabled else { return false }
-            return shouldHandleSideButton?(trigger, physical == .held) ?? false
+            return shouldHandleSideButton?(trigger, physical.state == .held) ?? false
         }
-        if swallow { onButton?(trigger, pressed) }
+        if pressed { owners[buttonNumber] = swallow ? physical?.owner : nil }
+        let owner = pressed ? owners[buttonNumber] : owners.removeValue(forKey: buttonNumber)
+        if swallow, let owner { onButton?(trigger, pressed, owner) }
         return swallow ? nil : Unmanaged.passUnretained(event)
     }
 

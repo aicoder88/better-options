@@ -393,6 +393,7 @@ final class MXHardware: ObservableObject {
     private var models = [String: String]()
     private var identities = [String: String]()
     private var warned = Set<String>()
+    private var ambiguousSerials = Set<String>()
     private let defaults: UserDefaults
     private let targetKey = "mxQuickSwitch"
 
@@ -416,6 +417,15 @@ final class MXHardware: ObservableObject {
         sessions[id] = session
         models[id] = model
         identities[id] = serial.flatMap { $0.isEmpty ? nil : model + ":" + $0 } ?? id
+        // Once two devices share a serial, keep their alerts independent.
+        if let identity = identities[id], identity != id, connection(identity) == nil {
+            ambiguousSerials.insert(identity)
+            if warned.remove(identity) != nil {
+                for (other, value) in identities where value == identity && other != id {
+                    warned.insert(other)
+                }
+            }
+        }
         // A shared serial cannot identify either physical device after a disconnect.
         if let identity = identities[id], let saved = savedTarget,
            (saved.mouseID == identity || saved.keyboardID == identity), connection(identity) == nil {
@@ -425,9 +435,12 @@ final class MXHardware: ObservableObject {
         session.changed = { [weak self, weak session] status in
             guard let self, self.sessions[id] === session else { return }
             self.states[id] = status
+            guard let identity = self.identities[id] else { return }
+            // Preserve a low period across reconnects only for identifiable devices.
+            let warningKey = self.ambiguousSerials.contains(identity) ? id : identity
             if status.low {
-                if self.warned.insert(id).inserted { self.onLow?(id) }
-            } else if status.sampled != nil { self.warned.remove(id) }
+                if self.warned.insert(warningKey).inserted { self.onLow?(id) }
+            } else if status.sampled != nil { self.warned.remove(warningKey) }
             self.onChange?()
         }
         session.refresh()

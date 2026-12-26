@@ -17,7 +17,7 @@ import os
 /// and every half minute while wanted.
 @MainActor
 final class ThumbButtonDiverter {
-    typealias PressCallback = (_ isPressed: Bool, _ deviceID: String) -> Void
+    typealias PressCallback = (_ isPressed: Bool, _ deviceID: String, _ owner: UUID) -> Void
 
     var onPress: PressCallback?
     let hardware = MXHardware()
@@ -105,10 +105,9 @@ final class ThumbButtonDiverter {
     func recoverAfterInterruption() {
         for state in devices.values where state.isPressed {
             state.isPressed = false
-            onPress?(false, state.deviceID)
+            onPress?(false, state.deviceID, state.owner)
         }
         resend()
-        hardware.refresh()
     }
 
     /// Hands the button back to the mouse, so it types Cmd+Tab again.
@@ -146,7 +145,7 @@ final class ThumbButtonDiverter {
         }
         state.session = session
         let serial = IOHIDDeviceGetProperty(device, kIOHIDSerialNumberKey as CFString) as? String
-        hardware.attach(session, id: UUID().uuidString, model: known.id, serial: serial)
+        hardware.attach(session, id: state.owner.uuidString, model: known.id, serial: serial)
     }
 
     private func remove(_ device: IOHIDDevice) {
@@ -161,7 +160,7 @@ final class ThumbButtonDiverter {
         IOHIDDeviceClose(device, IOOptionBits(kIOHIDOptionsTypeNone))
         // Nothing will ever say this button came up.
         if state.isPressed {
-            onPress?(false, state.deviceID)
+            onPress?(false, state.deviceID, state.owner)
         }
     }
 
@@ -185,7 +184,7 @@ final class ThumbButtonDiverter {
         send(state, feature: index, function: 3, params: Self.gestureButton + [flags])
         if !isWanted, state.isPressed {
             state.isPressed = false
-            onPress?(false, state.deviceID)
+            onPress?(false, state.deviceID, state.owner)
         }
     }
 
@@ -252,7 +251,7 @@ final class ThumbButtonDiverter {
             Self.log.notice("mouse dropped the thumb button; taking it back")
             if state.isPressed {
                 state.isPressed = false
-                onPress?(false, state.deviceID)
+                onPress?(false, state.deviceID, state.owner)
             }
             sendReporting(state)
             return
@@ -271,7 +270,7 @@ final class ThumbButtonDiverter {
             return
         }
         state.isPressed = held
-        onPress?(held, state.deviceID)
+        onPress?(held, state.deviceID, state.owner)
     }
 
     private static func key(_ device: IOHIDDevice) -> OpaquePointer {
@@ -310,6 +309,7 @@ final class ThumbButtonDiverter {
 }
 
 private final class MouseState {
+    let owner = UUID()
     let device: IOHIDDevice
     let deviceID: String
     let bufferSize = 64

@@ -14,7 +14,7 @@ final class HIDDeviceMonitor {
         UsageKey(page: UInt32(kHIDPage_Consumer), usage: UInt32(kHIDUsage_Csmr_ACPanRight)),
     ]
     enum ButtonState { case held, released }
-    private var buttonPresses: [Int64: (time: UInt64, state: ButtonState)] = [:]
+    private var buttonPresses: [Int64: (time: UInt64, state: ButtonState, owner: UUID)] = [:]
     /// The function-row keys worth reporting. Anything else the keyboard sends
     /// is left alone rather than routed through the remap.
     private let keyboardConsumerUsages = Set(ConsumerKey.selectable)
@@ -22,9 +22,9 @@ final class HIDDeviceMonitor {
     private var trackedDevices: [OpaquePointer: DeviceInfo] = [:]
     private let lock = NSLock()
     private var wheelReports = WheelReports()
-    var onButtonRelease: ((Int64, String) -> Void)?
-    private var lastConsumerKeyEventAt: UInt64 = 0
-    private var lastConsumerKeyUsage: UInt32?
+    var onButtonRelease: ((Int64, String, UUID) -> Void)?
+    var onDisconnect: ((UUID) -> Void)?
+    private var consumerPresses: [UInt32: UInt64] = [:]
 
     var onStateChange: Callback?
     var onThumbWheelEvent: ThumbWheelCallback?
@@ -108,21 +108,21 @@ final class HIDDeviceMonitor {
     }
 
     // Only Quartz starts a hold. A physical up may end it even if Quartz missed it.
-    func recordButton(_ number: Int64, pressed: Bool, deviceID: String) {
+    func recordButton(_ number: Int64, pressed: Bool, deviceID: String, owner: UUID) {
         lock.withLock {
             if pressed {
-                buttonPresses[number] = (DispatchTime.now().uptimeNanoseconds, .held)
-            } else {
+                buttonPresses[number] = (DispatchTime.now().uptimeNanoseconds, .held, owner)
+            } else if buttonPresses[number]?.owner == owner {
                 buttonPresses[number]?.state = .released
             }
         }
-        if !pressed { onButtonRelease?(number, deviceID) }
+        if !pressed { onButtonRelease?(number, deviceID, owner) }
     }
 
-    func consumeButtonPress(_ number: Int64, within seconds: TimeInterval) -> ButtonState? {
+    func consumeButtonPress(_ number: Int64, within seconds: TimeInterval) -> (state: ButtonState, owner: UUID)? {
         guard let press = lock.withLock({ buttonPresses.removeValue(forKey: number) }),
               recentEvent(press.time, within: seconds) else { return nil }
-        return press.state
+        return (press.state, press.owner)
     }
 
     private func recentEvent(_ timestamp: UInt64, within seconds: TimeInterval) -> Bool {
@@ -150,7 +150,9 @@ final class HIDDeviceMonitor {
 
         let key = OpaquePointer(Unmanaged.passUnretained(device).toOpaque())
         let wasInserted: Bool = lock.withLock {
-            trackedDevices.updateValue(info, forKey: key) == nil
+            guard trackedDevices[key] == nil else { return false }
+            trackedDevices[key] = info
+            return true
         }
 
         if wasInserted {
@@ -168,14 +170,20 @@ final class HIDDeviceMonitor {
     private func remove(_ device: IOHIDDevice) {
         let key = OpaquePointer(Unmanaged.passUnretained(device).toOpaque())
         let removed = lock.withLock {
-            trackedDevices.removeValue(forKey: key) != nil
+            trackedDevices.removeValue(forKey: key)
         }
 
-        if removed {
+        if let removed {
+            disconnect(removed.owner)
             DispatchQueue.main.async { [weak self] in
                 self?.onStateChange?()
             }
         }
+    }
+
+    func disconnect(_ owner: UUID) {
+        lock.withLock { buttonPresses = buttonPresses.filter { $0.value.owner != owner } }
+        onDisconnect?(owner)
     }
 
     private func recordInput(value: IOHIDValue) {
@@ -204,8 +212,6 @@ final class HIDDeviceMonitor {
                     return
                 }
 
-                lastConsumerKeyEventAt = now
-                lastConsumerKeyUsage = usage.usage
                 consumerKeyUsage = usage.usage
 
             case .mouse:
@@ -224,7 +230,7 @@ final class HIDDeviceMonitor {
             }
         }
 
-        if let button { recordButton(button, pressed: integerValue != 0, deviceID: deviceID) }
+        if let button { recordButton(button, pressed: integerValue != 0, deviceID: deviceID, owner: info.owner) }
         if let thumbWheelDelta {
             DispatchQueue.main.async { [weak self] in
                 self?.onThumbWheelEvent?(thumbWheelDelta, deviceID)
@@ -232,23 +238,21 @@ final class HIDDeviceMonitor {
         }
 
         if let consumerKeyUsage {
+            if integerValue != 0 { recordConsumerPress(consumerKeyUsage) }
             DispatchQueue.main.async { [weak self] in
                 self?.onConsumerKeyEvent?(consumerKeyUsage, integerValue != 0, deviceID)
             }
         }
     }
 
-    /// Whether the keyboard just sent this key, so the Mac's own copy of the
-    /// keypress can be swallowed instead of firing on top of the remap.
-    func sawRecentConsumerKey(_ usage: UInt32, within seconds: TimeInterval) -> Bool {
-        // Both halves are read together: the key and the moment it arrived have
-        // to describe the same press, and a press on another key can land
-        // between two reads.
-        let (matches, timestamp) = lock.withLock {
-            (lastConsumerKeyUsage == usage, lastConsumerKeyEventAt)
-        }
+    func recordConsumerPress(_ usage: UInt32) {
+        lock.withLock { consumerPresses[usage] = DispatchTime.now().uptimeNanoseconds }
+    }
 
-        return matches && recentEvent(timestamp, within: seconds)
+    // Only the matching Quartz down can spend a report. An up never renews it.
+    func consumeConsumerPress(_ usage: UInt32, within seconds: TimeInterval) -> Bool {
+        guard let time = lock.withLock({ consumerPresses.removeValue(forKey: usage) }) else { return false }
+        return recentEvent(time, within: seconds)
     }
 
     private func propertyString(_ key: String, device: IOHIDDevice) -> String? {
@@ -299,6 +303,7 @@ final class HIDDeviceMonitor {
 }
 
 private struct DeviceInfo {
+    let owner = UUID()
     let productName: String
     let known: KnownDevice
     let id: String

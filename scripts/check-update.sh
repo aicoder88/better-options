@@ -3,6 +3,23 @@
 # service, installed application or administrator privileges are used.
 set -eu
 cd "$(dirname "$0")/.."
+# Only exercise the installer routing. No privileged command or updater runs.
+for scenario in unloaded missing-agent orphan-agent ready fresh; do
+    result=$(
+        export APP_DST="$PWD/dist/BetterOptions.app" PLIST_PATH="$PWD/AppBundle/Info.plist" scenario
+        if [ "$scenario" = missing-agent ] || [ "$scenario" = fresh ]; then PLIST_PATH="$PWD/.build/missing-agent"; fi
+        if [ "$scenario" = orphan-agent ] || [ "$scenario" = fresh ]; then APP_DST="$PWD/.build/missing-app"; fi
+        {
+            echo 'launchctl() { test "$scenario" = ready; }'
+            sed -n '/^# Installation routing/,/^echo "Installing/p' scripts/install.sh |
+                sed 's/^ *exec .*update-local.sh.*/echo updater; exit 0/'
+        } | /bin/sh
+    ) || result=refused
+    case "$scenario/$result" in
+        ready/updater|fresh/Installing*|unloaded/refused|missing-agent/refused|orphan-agent/refused) ;;
+        *) echo "Unsafe installer route for $scenario"; exit 1 ;;
+    esac
+done
 app="$(mktemp)"
 stage="$(mktemp)"
 trap 'rm -f "$app" "$stage"' EXIT

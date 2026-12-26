@@ -45,6 +45,7 @@ final class AppCoordinator: NSObject {
     /// that device goes away.
     private var holdingTrigger: Trigger?
     private var holdingDeviceID: String?
+    private var holdingOwner: UUID?
     private var systemObservers: [NSObjectProtocol] = []
     /// A settings file that cannot be written says so once. Saying it on every
     /// keystroke of a settings window would be worse than saying nothing.
@@ -71,9 +72,16 @@ final class AppCoordinator: NSObject {
     /// remapping, opening a device, changing settings or prompting the user.
     func checkStartup() {
         buildMenu()
+        // This temporary process has never loaded the user's settings.
+        statusMenu?.autoenablesItems = false
+        for item in statusMenu?.items ?? [] {
+            item.action = nil
+            item.isEnabled = false
+        }
         finishMenuSetup(startHardware: false)
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [self] in
             let menuReady = statusButton?.image != nil && statusItem?.menu === statusMenu
+                && statusMenu?.items.allSatisfy { !$0.isEnabled && $0.action == nil } == true
             let accessibility = eventTapController.hasAccessibilityPermission
             let monitoring = deviceMonitor.hasInputMonitoring
             NSLog("BetterOptions startup check menu=%d accessibility=%d monitoring=%d",
@@ -111,6 +119,7 @@ final class AppCoordinator: NSObject {
     /// the app quitting.
     func releaseHeldControls() {
         holdingTrigger = nil
+        holdingOwner = nil
         holdingDeviceID = nil
         resetWheel()
         handy.releaseHold()
@@ -157,6 +166,7 @@ final class AppCoordinator: NSObject {
         let wake = center.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.thumbButton.recoverAfterInterruption()
+                self?.thumbButton.hardware.refresh()
             }
         }
         systemObservers.append(wake)
@@ -261,23 +271,28 @@ final class AppCoordinator: NSObject {
             }
         }
 
-        deviceMonitor.onButtonRelease = { [weak self] number, id in
-            guard let trigger = Trigger.mouseButton(number) else { return }
-            self?.fireHoldTrigger(trigger, pressed: false, deviceID: id)
+        deviceMonitor.onDisconnect = { [weak self] owner in
+            guard let self, self.holdingOwner == owner else { return }
+            self.releaseHeldControls()
+            self.syncThumbButton()
         }
-        eventTapController.onButton = { [weak self] trigger, pressed in
+        deviceMonitor.onButtonRelease = { [weak self] number, id, owner in
+            guard let trigger = Trigger.mouseButton(number) else { return }
+            self?.fireHoldTrigger(trigger, pressed: false, deviceID: id, owner: owner)
+        }
+        eventTapController.onButton = { [weak self] trigger, pressed, owner in
             guard let self else { return }
-            self.fireHoldTrigger(trigger, pressed: pressed, deviceID: self.currentDeviceID())
+            self.fireHoldTrigger(trigger, pressed: pressed, deviceID: self.currentDeviceID(), owner: owner)
         }
 
-        thumbButton.onPress = { [weak self] pressed, deviceID in
+        thumbButton.onPress = { [weak self] pressed, deviceID, owner in
             // A release always goes through, so switching the remap off
             // mid-hold cannot leave Handy recording.
             guard let self, self.remappingEnabled || !pressed else {
                 return
             }
 
-            self.fireHoldTrigger(.thumbButton, pressed: pressed, deviceID: deviceID)
+            self.fireHoldTrigger(.thumbButton, pressed: pressed, deviceID: deviceID, owner: owner)
         }
 
         deviceMonitor.onConsumerKeyEvent = { [weak self] usage, pressed, deviceID in
@@ -328,6 +343,7 @@ final class AppCoordinator: NSObject {
         handy.onPresenceUpdate = { [weak self] in
             guard let self else { return }
             if !self.handy.isHolding {
+                self.holdingOwner = nil
                 self.holdingTrigger = nil
                 self.holdingDeviceID = nil
             }
@@ -364,8 +380,10 @@ final class AppCoordinator: NSObject {
                 return
             }
             handy.togglePTT()
+            holdingOwner = nil
             holdingTrigger = handy.isHolding ? trigger : nil
             holdingDeviceID = handy.isHolding ? bindingDeviceID : nil
+            syncThumbButton()
             return
         }
 
@@ -467,12 +485,13 @@ final class AppCoordinator: NSObject {
     /// Fires whatever a held button (the side button or the thumb button) is
     /// bound to. Handy PTT holds for exactly as long as the button is down,
     /// same as it always has; any other action fires once, on press.
-    private func fireHoldTrigger(_ trigger: Trigger, pressed: Bool, deviceID: String) {
+    private func fireHoldTrigger(_ trigger: Trigger, pressed: Bool, deviceID: String, owner: UUID) {
         // Only the control that began a hold ends it, and it always does, even
         // if Handy just quit or the control was rebound mid-hold: otherwise the
         // recording never ends, or a second dictation button cuts it short.
         guard pressed else {
-            if holdingTrigger == trigger, holdingDeviceID == deviceID {
+            if holdingTrigger == trigger, holdingOwner == owner {
+                holdingOwner = nil
                 holdingTrigger = nil
                 holdingDeviceID = nil
                 handy.releaseHold()
@@ -498,6 +517,7 @@ final class AppCoordinator: NSObject {
         handy.dispatchPTTEvent(pressed: true)
         if handy.isHolding {
             holdingTrigger = trigger
+            holdingOwner = owner
             holdingDeviceID = deviceID
         }
     }
