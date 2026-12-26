@@ -8,16 +8,18 @@ Open **Settings → Controls** from the mouse and keyboard menu. Existing bindin
 
 - Choose **All applications** for defaults. Choose a running app or use **Browse** for an installed app. Each profile saves only overrides. The arrow restores inheritance. **Default (Pass Through)** explicitly gives a control back to the app. A reset affects the selected device and profile. Wheel direction and sensitivity are global.
 - Click **Shortcut…** beside any supported control and press a key combination. Escape cancels. Shortcuts replay physical key codes, so their text can vary with the keyboard layout. macOS can reserve shortcuts before the recorder sees them.
-- The eight keyboard controls cover brightness, playback and volume. Fn lock changes which row functions are available. Handy uses hold-to-talk on mouse buttons and a toggle on momentary controls. The app preserves a held button’s release across profile changes.
+- The eight keyboard controls cover brightness, playback and volume. Fn lock changes which row functions are available. Handy uses hold-to-talk on mouse buttons and a toggle on momentary controls. The app preserves a held button’s release across profile changes. If an app change removes the key or wheel action that started a recording, Better Options stops that recording. A mouse hold also ends if macOS interrupts input.
 - The first whole volume step responds immediately. Further ticks can share one audio change per 16 ms interval. Direction changes and sensitivity remainders stay separate.
 
 ## Devices
 
-The menu shows battery readings. A low battery warning appears once per low period at 20% or when a device reports Low or Critical. Devices that supply coarse readings show a level. The app checks at connection, on wake and every five minutes and listens for battery reports.
+The menu shows battery readings. A low battery warning appears once per low period at 20% or when a device reports Low or Critical. Devices that supply coarse readings show a level. The app checks at connection, on wake and every five minutes and listens for battery reports. While Devices is closed, routine checks request battery readings only. Failed reads trigger discovery on the next check.
 
 **Settings → Devices** reads available controls from the hardware. Refresh after changing a setting outside Better Options. DPI choices come from the mouse. SmartShift sets how fast the main wheel must turn to spin freely. The keyboard offers F-keys first, backlight power and the timeout after hands move away. The app reads settings back after a change. A missing reply means the write is unconfirmed.
 
 **Easy-Switch** sends separate requests to the mouse and keyboard. Pair both devices with the destination computer first. Select the corresponding slot on each device. The slot numbers can differ. The app cannot verify which computer is paired. Use **Switch both devices** for a confirmed switch or save the pair for a one-click menu item. Switching disconnects input here and one request can succeed without the other. The physical switches always provide the way back. No pairing or host change happens automatically.
+
+Identical models share button mappings. The Devices tab lists their hardware controls separately with a connection label. Choose the mouse and keyboard before selecting slots. Quick switch works only with the saved pair. Save your slots again after upgrading from the old slot-only format. Devices without a serial number need a new selection after reconnecting. If two devices report the same serial number, the app clears the ambiguous shortcut.
 
 ## Checks
 
@@ -26,6 +28,7 @@ Run each script with `sh`. The app build runs the button and MX checks. The simu
 - `scripts/check-mx.sh` checks event ownership, profiles, shortcuts, volume timing, battery warnings, device commands and readback.
 - `scripts/check-settings.sh` and `scripts/check-settings-window.sh` cover compatibility and window layout.
 - `scripts/check-side-button.sh` and `scripts/check-handy-freeze.sh` cover button pairing and Handy recovery.
+- `scripts/check-update.sh` checks atomic replacement, interruption and recovery using temporary files and a simulated login service.
 - `scripts/mx-read-check/main.swift` is an optional read-only Bluetooth diagnostic. Compile it with SettingsStore, DeviceRegistry, MXHardware and ThumbButtonDiverter. It requires existing Input Monitoring access.
 
 ## Run
@@ -66,6 +69,14 @@ This installs `BetterOptions.app` to `/Applications` and registers a launch agen
 > If `security find-identity -v -p codesigning` no longer lists that identity,
 > the build script falls back to ad-hoc and prints a warning; then the
 > permissions do have to be granted again, as described under Troubleshooting.
+
+### If an upgrade refuses the signature
+
+An existing, loaded login service uses the verified updater. The new bundle must satisfy the installed app’s signing requirement. An ad hoc build may require the exact previous executable. Granting permissions again cannot resolve a signature mismatch.
+
+If the updater refuses a replacement, keep the working app installed. Restore the original signing identity and rebuild with it. If the installed build was ad hoc or the original identity is unavailable, the change requires a separate migration with a verified backup and fresh permission grants. Do not remove the signature check.
+
+The updater verifies a staged copy, then exchanges the entire bundle in one operation. It retains the previous bundle and prints both recovery paths. If startup fails, it tries to restore and reload the old version. A forced kill or power loss can prevent service recovery. Check which bundle is installed and which service is running before retrying.
 
 ## Requirements
 

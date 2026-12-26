@@ -19,12 +19,11 @@ struct SideButtonPairing {
     /// to count as the same press.
     static let window: TimeInterval = 0.08
 
-    private var swallowedButtons: Set<Int64> = []
-    private var lastPassedPressAt: TimeInterval?
+    private(set) var swallowedButtons: Set<Int64> = []
 
     /// True when this press or release must be kept from the apps.
     /// `takePress` is only asked about presses.
-    mutating func shouldSwallow(button: Int64, pressed: Bool, at now: TimeInterval, takePress: () -> Bool) -> Bool {
+    mutating func shouldSwallow(button: Int64, pressed: Bool, takePress: () -> Bool) -> Bool {
         guard pressed else {
             return swallowedButtons.remove(button) != nil
         }
@@ -36,17 +35,38 @@ struct SideButtonPairing {
             return true
         }
         swallowedButtons.remove(button)
-        lastPassedPressAt = now
         return false
     }
+}
 
-    /// True when a side-button press just reached the apps. The mouse's own
-    /// report of that same press, landing a moment later, must not fire the
-    /// button's action on top of it (a browser Back plus an app switch).
-    func pressReachedApps(at now: TimeInterval) -> Bool {
-        guard let lastPassedPressAt else {
+struct MediaKeyPairing {
+    private var captured = Set<UInt32>()
+
+    mutating func swallow(_ usage: UInt32, flags: Int, take: () -> Bool) -> Bool {
+        switch (flags >> 8) & 0xff {
+        case 0x0b: return captured.remove(usage) != nil
+        case 0x0a:
+            if flags & 1 != 0 { return captured.contains(usage) }
+            if take() { captured.insert(usage); return true }
+            captured.remove(usage)
             return false
+        default: return false
         }
-        return now - lastPassedPressAt <= Self.window
+    }
+}
+
+/// HID reports can arrive in a burst before Quartz delivers the scrolls.
+/// Store the original direction because macOS may reverse the Quartz sign.
+struct WheelReports {
+    private var reports: [(time: UInt64, delta: Int)] = []
+
+    mutating func add(_ delta: Int, at time: UInt64) {
+        if reports.count == 64 { reports.removeFirst() }
+        reports.append((time, delta))
+    }
+
+    mutating func consume(at time: UInt64) -> Int? {
+        reports.removeAll { time &- $0.time > 200_000_000 }
+        return reports.isEmpty ? nil : reports.removeFirst().delta
     }
 }

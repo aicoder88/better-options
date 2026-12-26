@@ -138,6 +138,10 @@ func runChecks() throws {
                 "the change survived the restart")
 
     print("Reset to Defaults")
+    restartedViewModel.profileSelection.wrappedValue = "example.inherited"
+    restarted.resetToDefaults(deviceID: "mx-master-3")
+    expectEqual(restartedViewModel.actionsByTrigger[.thumbWheelLeft], .volumeUp, "menu reset updates inherited rows immediately")
+    restartedViewModel.profileSelection.wrappedValue = ""
     restartedViewModel.resetToDefaults()
     expectEqual(restartedViewModel.actionsByTrigger[.thumbWheelLeft] ?? .passThrough, .volumeUp, "wheel left is volume again")
     expectEqual(restartedViewModel.actionsByTrigger[.thumbWheelRight] ?? .passThrough, .volumeDown, "wheel right is volume again")

@@ -113,6 +113,10 @@ final class AppCoordinator: NSObject {
                 let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
                 self.resetWheel()
                 self.settingsStore.activeApp = app?.bundleIdentifier ?? ""
+                if let trigger = self.holdingTrigger, let id = self.holdingDeviceID,
+                   self.settingsStore.losesToggle(trigger, deviceID: id) {
+                    self.releaseHeldControls()
+                }
                 self.syncThumbButton()
             }
         }
@@ -191,9 +195,10 @@ final class AppCoordinator: NSObject {
     }
 
     private func wireCallbacks() {
+        thumbButton.hardware.onSwitch = { [weak self] in self?.releaseHeldControls() }
         thumbButton.hardware.onChange = { [weak self] in self?.updateBatteryTitle() }
         thumbButton.hardware.onLow = { [weak self] id in
-            let model = KnownDevice.all.first { $0.id == id }?.model ?? id
+            let model = self?.thumbButton.hardware.name(id) ?? id
             self?.batteryHUD.show(title: "\(model) battery is low", message: "Connect a charging cable soon.")
         }
         deviceMonitor.onStateChange = { [weak self] in
@@ -240,6 +245,10 @@ final class AppCoordinator: NSObject {
             }
         }
 
+        deviceMonitor.onButtonRelease = { [weak self] number, id in
+            guard let trigger = Trigger.mouseButton(number) else { return }
+            self?.fireHoldTrigger(trigger, pressed: false, deviceID: id)
+        }
         eventTapController.onButton = { [weak self] trigger, pressed in
             guard let self else { return }
             self.fireHoldTrigger(trigger, pressed: pressed, deviceID: self.currentDeviceID())
@@ -279,7 +288,7 @@ final class AppCoordinator: NSObject {
             return action.isSupported && (!action.isPushToTalk || self.handy.isReady)
         }
 
-        eventTapController.shouldHandleSideButton = { [weak self] trigger in
+        eventTapController.shouldHandleSideButton = { [weak self] trigger, stillHeld in
             guard let self else {
                 return false
             }
@@ -291,7 +300,7 @@ final class AppCoordinator: NSObject {
             if sideButtonAction.isPushToTalk {
                 // Only takes the click while Handy is open. Otherwise the click
                 // goes through as the ordinary back-button click it is printed with.
-                return self.handy.isReady
+                return stillHeld && self.handy.isReady
             }
             return true
         }
@@ -610,21 +619,25 @@ final class AppCoordinator: NSObject {
 
     @objc private func quickSwitch() {
         guard let target = thumbButton.hardware.quickTarget else { return }
-        releaseHeldControls()
-        thumbButton.hardware.switchBoth(mouse: target.mouse, keyboard: target.keyboard)
+        thumbButton.hardware.switchBoth(target)
         batteryHUD.show(title: "Easy-Switch", message: thumbButton.hardware.switchNotice)
     }
 
     private func updateBatteryTitle() {
         if let target = thumbButton.hardware.quickTarget {
             quickItem?.title = "Switch mouse to \(target.mouse + 1) and keyboard to \(target.keyboard + 1)"
-            quickItem?.isHidden = false
+            quickItem?.isHidden = !thumbButton.hardware.ready(target)
         } else {
             quickItem?.isHidden = true
         }
-        let devices = deviceRegistry.connected.map { device -> String in
-            guard let state = thumbButton.hardware.states[device.id], state.battery != nil else { return device.name }
-            return "\(device.name) \(state.batteryLabel)"
+        let hardware = thumbButton.hardware
+        let devices = deviceRegistry.connected.flatMap { device -> [String] in
+            let ids = hardware.ids(for: device.id)
+            guard !ids.isEmpty else { return [device.name] }
+            return ids.map { id in
+                guard let state = hardware.states[id], state.battery != nil else { return hardware.name(id) }
+                return "\(hardware.name(id)) \(state.batteryLabel)"
+            }
         }
         deviceStatusItem?.title = devices.isEmpty ? "No devices detected" : devices.joined(separator: "  ·  ")
         let low = thumbButton.hardware.states.values.contains(where: { $0.low })

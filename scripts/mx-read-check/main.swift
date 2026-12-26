@@ -9,11 +9,15 @@ MainActor.assumeIsolated {
     let driver = ThumbButtonDiverter()
     driver.readOnly = true
     driver.start()
-    RunLoop.main.run(until: Date().addingTimeInterval(10))
+    RunLoop.main.run(until: Date().addingTimeInterval(15))
     for (id, info) in driver.hardware.states {
-        print(id, info.batteryLabel, "DPI", info.dpi ?? 0, info.speeds.count, "mode", info.mode ?? 0,
-              "threshold", info.threshold ?? 0, "Fn", info.fn as Any, "light", info.light as Any,
-              "host", info.host as Any, "slots", info.count)
+        guard !info.busy && info.hasReading else {
+            print(driver.hardware.name(id), "No completed reading")
+            continue
+        }
+        print(driver.hardware.name(id), info.batteryLabel, "DPI", info.dpi as Any, info.speeds.count,
+              "mode", info.mode as Any, "threshold", info.threshold as Any, "Fn", info.fn as Any,
+              "light", info.light as Any, "host", info.host as Any, "slots", info.count)
     }
-    if driver.hardware.states.isEmpty { print("No MX replies"); exit(3) }
+    if !driver.hardware.diagnosticPassed { print("Missing or incomplete MX replies"); exit(3) }
 }

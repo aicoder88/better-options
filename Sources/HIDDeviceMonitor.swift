@@ -13,15 +13,16 @@ final class HIDDeviceMonitor {
         UsageKey(page: UInt32(kHIDPage_Consumer), usage: UInt32(kHIDUsage_Csmr_ACPanLeft)),
         UsageKey(page: UInt32(kHIDPage_Consumer), usage: UInt32(kHIDUsage_Csmr_ACPanRight)),
     ]
-    private var buttonPresses: [Int64: UInt64] = [:]
+    enum ButtonState { case held, released }
+    private var buttonPresses: [Int64: (time: UInt64, state: ButtonState)] = [:]
     /// The function-row keys worth reporting. Anything else the keyboard sends
     /// is left alone rather than routed through the remap.
     private let keyboardConsumerUsages = Set(ConsumerKey.selectable)
 
     private var trackedDevices: [OpaquePointer: DeviceInfo] = [:]
     private let lock = NSLock()
-    private var lastWheelDelta = 0
-    private var lastThumbWheelEventAt: UInt64 = 0
+    private var wheelReports = WheelReports()
+    var onButtonRelease: ((Int64, String) -> Void)?
     private var lastConsumerKeyEventAt: UInt64 = 0
     private var lastConsumerKeyUsage: UInt32?
 
@@ -102,15 +103,26 @@ final class HIDDeviceMonitor {
         }
     }
 
-    func recentWheelDelta(within seconds: TimeInterval) -> Int? {
-        lock.withLock {
-            recentEvent(lastThumbWheelEventAt, within: seconds) ? lastWheelDelta : nil
-        }
+    func consumeWheelDelta() -> Int? {
+        lock.withLock { wheelReports.consume(at: DispatchTime.now().uptimeNanoseconds) }
     }
 
-    func consumeButtonPress(_ number: Int64, within seconds: TimeInterval) -> Bool {
-        guard let timestamp = lock.withLock({ buttonPresses.removeValue(forKey: number) }) else { return false }
-        return recentEvent(timestamp, within: seconds)
+    // Only Quartz starts a hold. A physical up may end it even if Quartz missed it.
+    func recordButton(_ number: Int64, pressed: Bool, deviceID: String) {
+        lock.withLock {
+            if pressed {
+                buttonPresses[number] = (DispatchTime.now().uptimeNanoseconds, .held)
+            } else {
+                buttonPresses[number]?.state = .released
+            }
+        }
+        if !pressed { onButtonRelease?(number, deviceID) }
+    }
+
+    func consumeButtonPress(_ number: Int64, within seconds: TimeInterval) -> ButtonState? {
+        guard let press = lock.withLock({ buttonPresses.removeValue(forKey: number) }),
+              recentEvent(press.time, within: seconds) else { return nil }
+        return press.state
     }
 
     private func recentEvent(_ timestamp: UInt64, within seconds: TimeInterval) -> Bool {
@@ -178,6 +190,7 @@ final class HIDDeviceMonitor {
         let integerValue = IOHIDValueGetIntegerValue(value)
         let now = DispatchTime.now().uptimeNanoseconds
 
+        var button: Int64?
         var thumbWheelDelta: Int?
         var consumerKeyUsage: UInt32?
 
@@ -197,21 +210,21 @@ final class HIDDeviceMonitor {
 
             case .mouse:
                 if thumbWheelUsages.contains(usage), integerValue != 0 {
-                    lastWheelDelta = integerValue
-                    lastThumbWheelEventAt = now
+                    wheelReports.add(integerValue, at: now)
                     thumbWheelDelta = integerValue
-                } else if integerValue != 0 {
+                } else {
                     // HID buttons are one-based. Quartz numbers start at zero.
                     if usage.page == UInt32(kHIDPage_Button), (3...5).contains(usage.usage) {
-                        buttonPresses[Int64(usage.usage) - 1] = now
+                        button = Int64(usage.usage) - 1
                     } else if usage.page == UInt32(kHIDPage_Consumer) {
-                        if usage.usage == UInt32(kHIDUsage_Csmr_ACBack) { buttonPresses[3] = now }
-                        if usage.usage == UInt32(kHIDUsage_Csmr_ACForward) { buttonPresses[4] = now }
+                        if usage.usage == UInt32(kHIDUsage_Csmr_ACBack) { button = 3 }
+                        if usage.usage == UInt32(kHIDUsage_Csmr_ACForward) { button = 4 }
                     }
                 }
             }
         }
 
+        if let button { recordButton(button, pressed: integerValue != 0, deviceID: deviceID) }
         if let thumbWheelDelta {
             DispatchQueue.main.async { [weak self] in
                 self?.onThumbWheelEvent?(thumbWheelDelta, deviceID)

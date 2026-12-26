@@ -13,6 +13,7 @@ final class EventTapController {
     /// Whether each side button's press was taken rather than passed on. Its
     /// release has to go the same way, whatever has changed in between.
     private var sideButtonPairing = SideButtonPairing()
+    private var mediaPairing = MediaKeyPairing()
 
     var onStateChange: Callback?
     var isEnabled = true
@@ -21,7 +22,7 @@ final class EventTapController {
     /// bound to it and ready to run, take the event instead of letting it
     /// through as a browser-back click." The caller decides what "ready"
     /// means per action (Handy only says yes while it's actually running).
-    var shouldHandleSideButton: ((Trigger) -> Bool)?
+    var shouldHandleSideButton: ((Trigger, Bool) -> Bool)?
     var onButton: ((Trigger, Bool) -> Void)?
 
     /// Asked before swallowing a function-row key on the keyboard: true means
@@ -102,6 +103,10 @@ final class EventTapController {
     func handle(type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
         switch type {
         case .tapDisabledByTimeout, .tapDisabledByUserInput:
+            // Stop the hold now. A later Quartz up must still match its down.
+            for button in sideButtonPairing.swallowedButtons {
+                if let trigger = Trigger.mouseButton(button) { onButton?(trigger, false) }
+            }
             if let eventTap {
                 CGEvent.tapEnable(tap: eventTap, enable: true)
             }
@@ -131,8 +136,7 @@ final class EventTapController {
     /// keyboard, an unbound key, the remap switched off — goes through
     /// untouched, so the keys keep doing what they are printed with.
     private func handlePotentialConsumerKeyEvent(_ event: CGEvent) -> Unmanaged<CGEvent>? {
-        guard isEnabled,
-              event.getIntegerValueField(.eventSourceUnixProcessID) != Int64(getpid()),
+        guard event.getIntegerValueField(.eventSourceUnixProcessID) != Int64(getpid()),
               let nsEvent = NSEvent(cgEvent: event),
               nsEvent.subtype.rawValue == Self.mediaKeySubtype else {
             return Unmanaged.passUnretained(event)
@@ -140,17 +144,18 @@ final class EventTapController {
 
         let data1 = nsEvent.data1
         let keyCode = Int((data1 & 0xFFFF_0000) >> 16)
-        guard let usage = ConsumerKey.usage(forSystemKeyCode: keyCode),
-              shouldHandleConsumerKey?(usage) ?? false,
-              deviceMonitor.sawRecentConsumerKey(usage, within: 0.2) else {
+        guard let usage = ConsumerKey.usage(forSystemKeyCode: keyCode) else {
             return Unmanaged.passUnretained(event)
         }
-
-        return nil
+        let swallowed = mediaPairing.swallow(usage, flags: data1) {
+            isEnabled && deviceMonitor.sawRecentConsumerKey(usage, within: 0.2)
+                && (shouldHandleConsumerKey?(usage) ?? false)
+        }
+        return swallowed ? nil : Unmanaged.passUnretained(event)
     }
 
     private func handleScroll(_ event: CGEvent) -> Unmanaged<CGEvent>? {
-        guard isEnabled, deviceMonitor.hasMatchedDevice else {
+        guard deviceMonitor.hasMatchedDevice else {
             return Unmanaged.passUnretained(event)
         }
 
@@ -159,7 +164,7 @@ final class EventTapController {
             return Unmanaged.passUnretained(event)
         }
 
-        guard let delta = deviceMonitor.recentWheelDelta(within: 0.2) else {
+        guard let delta = deviceMonitor.consumeWheelDelta(), isEnabled else {
             return Unmanaged.passUnretained(event)
         }
 
@@ -199,14 +204,14 @@ final class EventTapController {
         // became unavailable in between: half a click is how a stray
         // browser-back lands at the end of a sentence. A press that went
         // through has its release go through, or the button stays held.
+        // An up also discards a late HID down for an already passed click.
+        let physical = deviceMonitor.consumeButtonPress(buttonNumber, within: SideButtonPairing.window)
         let swallow = sideButtonPairing.shouldSwallow(
             button: buttonNumber,
-            pressed: pressed,
-            at: ProcessInfo.processInfo.systemUptime
+            pressed: pressed
         ) {
-            deviceMonitor.consumeButtonPress(buttonNumber, within: SideButtonPairing.window)
-                && isEnabled && deviceMonitor.hasMatchedDevice
-                && (shouldHandleSideButton?(trigger) ?? false)
+            guard let physical, isEnabled else { return false }
+            return shouldHandleSideButton?(trigger, physical == .held) ?? false
         }
         if swallow { onButton?(trigger, pressed) }
         return swallow ? nil : Unmanaged.passUnretained(event)

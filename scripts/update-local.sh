@@ -18,7 +18,10 @@ codesign --verify --deep --strict "$app"
 codesign --verify --deep --strict "$sourceBundle"
 requirement="$(codesign -dr - "$app" 2>&1 | sed -n 's/^designated => //p')"
 test -n "$requirement"
-codesign --verify -R="$requirement" "$sourceBundle"
+if ! codesign --verify -R="$requirement" "$sourceBundle"; then
+    echo "Signing identity differs. Rebuild with the installed identity. The installed app is unchanged." >&2
+    exit 1
+fi
 test "$(plutil -extract Program raw "$plist")" = "$app/Contents/MacOS/BetterOptions"
 test "$(plutil -extract Label raw "$plist")" = "$label"
 launchctl print "$service" | grep -Fq "program = $app/Contents/MacOS/BetterOptions"
@@ -31,12 +34,30 @@ cmp "$app/Contents/MacOS/BetterOptions" "$backup/Contents/MacOS/BetterOptions"
 printf '\n- %s Saved %s before the Better Options update to %s.\n' "$(date +%F)" "$app" "$backup" >> "$archive/ARCHIVE-LOG.md"
 echo "Backup $backup"
 
-copy_bundle_files() {
-    sudo -n /usr/bin/install -S -o root -g admin -m 644 "$1/Contents/Info.plist" "$app/Contents/Info.plist" &&
-    sudo -n /usr/bin/install -S -o root -g admin -m 644 "$1/Contents/_CodeSignature/CodeResources" "$app/Contents/_CodeSignature/CodeResources" &&
-    sudo -n /usr/bin/install -S -o root -g admin -m 755 "$1/Contents/MacOS/BetterOptions" "$app/Contents/MacOS/BetterOptions" &&
-    codesign --verify --deep --strict "$app" &&
-    cmp "$1/Contents/MacOS/BetterOptions" "$app/Contents/MacOS/BetterOptions"
+# The stage is on the application's volume. Keep the old bundle here after
+# success, in addition to the user's verified backup. No live file is patched.
+stageRoot="$(sudo -n /usr/bin/mktemp -d /Applications/.BetterOptions.XXXXXXXX)"
+stage="$stageRoot/BetterOptions.app"
+sudo -n /usr/bin/ditto "$sourceBundle" "$stage"
+sudo -n /usr/sbin/chown -RP root:admin "$stage"
+# External drives can report mode 0700 for every item.
+sudo -n /usr/bin/find "$stage" -type d -exec /bin/chmod 755 {} +
+sudo -n /usr/bin/find "$stage" -type f -exec /bin/chmod 644 {} +
+sudo -n /bin/chmod 755 "$stage/Contents/MacOS/BetterOptions"
+sudo -n /bin/chmod 755 "$stageRoot"
+codesign --verify --deep --strict -R="$requirement" "$stage"
+cmp "$sourceBundle/Contents/MacOS/BetterOptions" "$stage/Contents/MacOS/BetterOptions"
+echo "Rollback location $stage"
+
+# Use the macOS atomic directory exchange. A missing runtime or unsupported
+# volume must never fall back to a multi-step move.
+swap_bundles() {
+    sudo -n /usr/bin/python3 -I -S -c '
+import ctypes, os, sys
+swap = ctypes.CDLL(None, use_errno=True).renamex_np
+if swap(os.fsencode(sys.argv[1]), os.fsencode(sys.argv[2]), 2) != 0:
+    raise OSError(ctypes.get_errno(), "RENAME_SWAP failed")
+' "$app" "$stage"
 }
 
 start_and_check() {
@@ -46,16 +67,47 @@ start_and_check() {
     test -n "$pid" && test "$(ps -p "$pid" -o comm=)" = "$app/Contents/MacOS/BetterOptions"
 }
 
-# launchd may keep the previous executable's launch constraints until it reloads the job.
-launchctl bootout "$service"
-sleep 1
-if copy_bundle_files "$sourceBundle" && start_and_check; then
-    echo "Running Better Options $(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist") with process ID $pid"
-else
-    echo "Restoring the previous installation." >&2
-    launchctl bootout "$service" 2>/dev/null || true
-    sleep 1
-    copy_bundle_files "$backup"
-    start_and_check
+# Compare directory identities even when a signal arrived between the swap
+# syscall and the shell's next statement.
+bundle_id() { stat -f '%d:%i' "$1"; }
+
+recover() {
+    trap - EXIT
+    trap '' HUP INT TERM
+    set +e
+    echo "Checking the previous installation." >&2
+    if [ "$(bundle_id "$app")" = "$incoming" ]; then
+        for attempt in 1 2 3; do
+            launchctl print "$service" >/dev/null 2>&1 || break
+            launchctl bootout "$service" 2>/dev/null
+            sleep 1
+        done
+        if launchctl print "$service" >/dev/null 2>&1; then
+            echo "Could not unload the replacement. Previous app preserved at $stage." >&2
+            exit 1
+        fi
+        swap_bundles
+    fi
+    if [ "$(bundle_id "$app")" != "$original" ]; then
+        echo "Automatic restore failed. Check $stage and $backup." >&2
+    elif ! launchctl print "$service" >/dev/null 2>&1; then
+        start_and_check || echo "Could not restart the previous app. Backup $backup" >&2
+    fi
     exit 1
-fi
+}
+
+run_update() {
+    original="$(bundle_id "$app")"
+    incoming="$(bundle_id "$stage")"
+    trap recover EXIT
+    trap 'exit 1' HUP INT TERM
+    launchctl bootout "$service"
+    sleep 1
+    swap_bundles
+    codesign --verify --deep --strict "$app"
+    start_and_check
+    trap - EXIT HUP INT TERM
+}
+
+run_update
+echo "Running Better Options $(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist") with process ID $pid"

@@ -64,7 +64,9 @@ struct HardwareSettings: View {
     @ObservedObject var hardware: MXHardware
     @State private var mouseTarget = -1
     @State private var keyboardTarget = -1
-    @State private var confirmSwitch = false
+    @State private var selectedMouse = ""
+    @State private var selectedKeyboard = ""
+    @State private var pendingSwitch: MXTarget?
 
     var body: some View {
         Form {
@@ -78,28 +80,36 @@ struct HardwareSettings: View {
                     .foregroundStyle(.secondary).font(.caption)
             }
             ForEach(KnownDevice.all, id: \.id) { device in
-                Section(device.model) {
-                    if let state = hardware.states[device.id] {
-                        LabeledContent("Battery", value: state.batteryLabel)
-                        Group {
-                            if device.type == .mouse {
-                                mouseControls(state, id: device.id)
-                            } else {
-                                keyboardControls(state, id: device.id)
-                            }
-                        }.disabled(state.busy)
-                        if let notice = state.notice {
-                            Text(notice).font(.caption).foregroundStyle(.secondary)
-                        }
-                    } else {
+                let ids = hardware.ids(for: device.id)
+                if ids.isEmpty {
+                    Section(device.model) {
                         Text("No device reply. Check Bluetooth and Input Monitoring.")
                             .foregroundStyle(.secondary)
+                    }
+                }
+                ForEach(ids, id: \.self) { id in
+                    Section(hardware.name(id)) {
+                        if let state = hardware.states[id] {
+                            LabeledContent("Battery", value: state.batteryLabel)
+                            Group {
+                                if device.type == .mouse {
+                                    mouseControls(state, id: id)
+                                } else {
+                                    keyboardControls(state, id: id)
+                                }
+                            }.disabled(state.busy)
+                            if let notice = state.notice {
+                                Text(notice).font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
                     }
                 }
             }
             switchControls
         }
         .formStyle(.grouped)
+        .onAppear { hardware.controlsVisible = true }
+        .onDisappear { hardware.controlsVisible = false }
     }
 
     @ViewBuilder private func mouseControls(_ state: MXStatus, id: String) -> some View {
@@ -165,32 +175,53 @@ struct HardwareSettings: View {
     }
 
     @ViewBuilder private var switchControls: some View {
-        let mouse = hardware.states["mx-master-3"]?.targets ?? []
-        let keyboard = hardware.states["mx-keys-s"]?.targets ?? []
+        let mice = hardware.ids(for: "mx-master-3")
+        let keyboards = hardware.ids(for: "mx-keys-s")
+        let m = mice.count == 1 ? mice[0] : selectedMouse
+        let k = keyboards.count == 1 ? keyboards[0] : selectedKeyboard
+        let mouse = hardware.states[m]?.targets ?? []
+        let keyboard = hardware.states[k]?.targets ?? []
+        let pair = MXTarget(mouseID: m, keyboardID: k, mouse: mouseTarget, keyboard: keyboardTarget)
         Section("Easy-Switch") {
+            if mice.count > 1 { devicePicker("Mouse", mice, $selectedMouse) }
+            if keyboards.count > 1 { devicePicker("Keyboard", keyboards, $selectedKeyboard) }
             if !mouse.isEmpty && !keyboard.isEmpty {
                 slotPicker("Mouse", choices: mouse, selection: $mouseTarget)
                 slotPicker("Keyboard", choices: keyboard, selection: $keyboardTarget)
                 Text("Choose two slots already paired to the same computer. Slot numbers can differ. Use the physical buttons to return.")
                     .font(.caption).foregroundStyle(.secondary)
                 Button("Save these slots for one-click switching in the menu bar") {
-                    hardware.saveTarget(mouse: mouseTarget, keyboard: keyboardTarget)
-                }.disabled(!mouse.contains(mouseTarget) || !keyboard.contains(keyboardTarget))
-                Button("Switch both devices…") { confirmSwitch = true }
-                    .disabled(!mouse.contains(mouseTarget) || !keyboard.contains(keyboardTarget))
-                    .confirmationDialog("Disconnect both devices from this Mac?", isPresented: $confirmSwitch) {
-                        Button("Switch mouse to \(mouseTarget + 1) and keyboard to \(keyboardTarget + 1)") {
-                            hardware.switchBoth(mouse: mouseTarget, keyboard: keyboardTarget)
+                    hardware.saveTarget(pair)
+                }.disabled(!hardware.ready(pair))
+                Button("Switch both devices…") { pendingSwitch = pair }
+                    .disabled(!hardware.ready(pair))
+                    .confirmationDialog("Disconnect both devices from this Mac?",
+                        isPresented: Binding(get: { pendingSwitch != nil }, set: { if !$0 { pendingSwitch = nil } }),
+                        presenting: pendingSwitch) { target in
+                        Button("Switch mouse to \(target.mouse + 1) and keyboard to \(target.keyboard + 1)") {
+                            hardware.switchBoth(target)
                         }
                         Button("Cancel", role: .cancel) {}
-                    } message: { Text("Pairing cannot be verified. One device may switch without the other.") }
+                    } message: { _ in Text("Pairing cannot be verified. One device may switch without the other.") }
             } else {
-                Text("Both devices must report available host slots.").foregroundStyle(.secondary)
+                Text("Choose two connected devices with available host slots.").foregroundStyle(.secondary)
             }
-            if hardware.quickTarget != nil {
+            if hardware.hasSavedTarget {
+                if hardware.quickTarget == nil {
+                    Text("Reconnect the saved devices or save the slots again.")
+                }
                 Button("Remove quick switch") { hardware.clearTarget() }
             }
             if !hardware.switchNotice.isEmpty { Text(hardware.switchNotice) }
+        }
+        .onChange(of: m) { _ in mouseTarget = -1 }
+        .onChange(of: k) { _ in keyboardTarget = -1 }
+    }
+
+    private func devicePicker(_ title: String, _ ids: [String], _ selection: Binding<String>) -> some View {
+        Picker(title, selection: selection) {
+            Text("Select device").tag("")
+            ForEach(ids, id: \.self) { id in Text(hardware.name(id)).tag(id) }
         }
     }
 

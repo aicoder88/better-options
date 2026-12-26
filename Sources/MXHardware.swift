@@ -12,6 +12,7 @@ enum MXFeature: UInt16, CaseIterable {
 }
 
 struct MXStatus: Equatable {
+    var hasReading = false
     var battery: String?
     var low = false
     var sampled: Date?
@@ -61,7 +62,9 @@ struct MXStatus: Equatable {
         guard current.count >= 14, (5...7200).contains(seconds), seconds % 5 == 0 else { return nil }
         // Read and write layouts differ. Preserve manual level, other timers and option bits.
         let units = seconds / 5
-        var output: [UInt8] = [enabled ? 1 : 0, current[1], 0xff, current[5],
+        // Mode 2 is entered only by the keyboard's brightness keys.
+        let options = current[1] & 0x18 == 0x10 ? (current[1] & ~0x18) | 0x08 : current[1]
+        var output: [UInt8] = [enabled ? 1 : 0, options, 0xff, current[5],
                                UInt8(truncatingIfNeeded: units), UInt8(units >> 8)]
         output += current[8..<14]
         return output
@@ -105,6 +108,7 @@ final class MXSession {
     private var timer: DispatchWorkItem?
     private var sequence = 0
     private var percentage = false
+    private var batteryReadFailed = false
     private(set) var status = MXStatus()
     var changed: ((MXStatus) -> Void)?
 
@@ -113,11 +117,22 @@ final class MXSession {
         self.send = send
     }
 
+    func pollBattery() {
+        guard current == nil, pending.isEmpty, !status.busy else { return }
+        let feature: MXFeature = indices[.unified] == nil ? .battery : .unified
+        guard !batteryReadFailed, indices[feature] != nil, status.sampled != nil else { refresh(); return }
+        status.busy = true
+        changed?(status)
+        read(feature)
+        pump()
+    }
+
     func refresh() {
         guard current == nil, pending.isEmpty, !status.busy else { return }
         status.notice = nil
+        status.hasReading = false
+        percentage = false
         status.busy = true
-        changed?(status)
         indices.removeAll()
         versions.removeAll()
         status.host = nil
@@ -128,6 +143,7 @@ final class MXSession {
         status.threshold = nil
         status.light = nil
         status.fn = nil
+        changed?(status)
         let features: [MXFeature] = kind == .mouse ? [.host, .battery, .unified, .dpi, .shift] :
             [.host, .unified, .battery, .fn, .light]
         for feature in features {
@@ -173,7 +189,7 @@ final class MXSession {
         guard !pending.isEmpty else {
             if status.busy {
                 status.busy = false
-                if indices.isEmpty { status.notice = "No device reply. Check Bluetooth and refresh." }
+                if !status.hasReading { status.notice = "No device reply. Check Bluetooth and refresh." }
                 changed?(status)
             }
             return
@@ -224,6 +240,8 @@ final class MXSession {
         request(f, fn, f == .fn ? [0xff] : []) { [weak self] p in
             guard let self else { return }
             let valid = p.map { self.decode(f, $0) } ?? false
+            if valid { self.status.hasReading = true }
+            if f == .battery || f == .unified { self.batteryReadFailed = !valid }
             if let verify {
                 self.status.busy = false
                 self.status.notice = valid && verify.matches(self.status) ? "Confirmed by device" : "Change unconfirmed. Refresh and retry."
@@ -254,18 +272,31 @@ final class MXSession {
             guard (versions[f] ?? 0) >= 3, p[0] <= 1, p[5] <= 7 else { return false }
             status.light = p
         case .battery, .unified:
-            let charging = (1...3).contains(p[2])
+            let charge = p[2]
+            guard charge <= 7 else { return false }
+            if f == .unified && ![1, 2, 4, 8].contains(p[1]) { return false }
+            if f == .battery && charge == 0 && p[0] > 100 { return false }
+            let charging = (1...4).contains(charge)
             let label: String
-            if percentage {
+            var low = false
+            if charge >= 5 {
+                label = "Battery error"
+            } else if charge == 3 {
+                label = "Full"
+            } else if f == .battery && charging {
+                // Legacy devices report zero instead of a measurement on power.
+                label = charge == 4 ? "Charging slowly" : "Charging"
+            } else if percentage {
                 guard p[0] <= 100 else { return false }
                 label = "\(p[0])%"
-                status.low = p[0] <= 20 && !charging
+                low = p[0] <= 20 || (f == .unified && (p[1] == 1 || p[1] == 2))
             } else {
                 let level = f == .unified ? Int(p[1]) : (p[0] <= 10 ? 1 : p[0] <= 25 ? 2 : p[0] < 90 ? 4 : 8)
                 guard let text = [1:"Critical", 2:"Low", 4:"Good", 8:"Full"][level] else { return false }
                 label = text
-                status.low = level <= 2 && !charging
+                low = level <= 2
             }
+            status.low = low && !charging
             status.battery = label + (charging ? " • External power" : "")
             status.sampled = Date()
         }
@@ -295,21 +326,45 @@ final class MXSession {
             f = .fn
             bytes = [slot, enabled ? 0 : 1]
         case .light(let enabled, let seconds):
-            guard let current = status.light,
-                  let args = MXStatus.lightCommand(from: current, enabled: enabled, seconds: seconds) else { return }
-            f = .light
-            bytes = args
+            guard let previous = status.light, indices[.light] != nil else { return }
+            beginWrite()
+            request(.light, 0) { [weak self] reply in
+                guard let self else { return }
+                guard let p = reply, self.decode(.light, p) else {
+                    self.status.notice = "Could not read the current backlight. Refresh and retry."
+                    return
+                }
+                let toggling = enabled != (previous[0] == 1)
+                let timeout = (Int(p[6]) + 256 * Int(p[7])) * 5
+                let desiredSeconds = toggling && timeout != 0 ? timeout : seconds
+                let power = toggling ? enabled : p[0] == 1
+                guard let bytes = MXStatus.lightCommand(from: p, enabled: power, seconds: desiredSeconds) else {
+                    self.status.notice = "Unsupported backlight timeout."
+                    return
+                }
+                self.write(.light, bytes, verify: .light(power, desiredSeconds))
+            }
+            pump()
+            return
         }
         guard indices[f] != nil else { return }
-        status.busy = true
-        status.notice = "Waiting for device…"
-        changed?(status)
-        request(f, f == .dpi ? 3 : 1, bytes) { [weak self] _ in self?.read(f, verify: change) }
+        beginWrite()
+        write(f, bytes, verify: change)
         pump()
     }
 
+    private func beginWrite() {
+        status.busy = true
+        status.notice = "Waiting for device…"
+        changed?(status)
+    }
+
+    private func write(_ f: MXFeature, _ bytes: [UInt8], verify change: MXChange) {
+        request(f, f == .dpi ? 3 : 1, bytes) { [weak self] _ in self?.read(f, verify: change) }
+    }
+
     func canSwitch(_ target: Int) -> Bool {
-        current == nil && pending.isEmpty && indices[.host] != nil && status.targets.contains(target)
+        !status.busy && current == nil && pending.isEmpty && indices[.host] != nil && status.targets.contains(target)
     }
 
     func switchHost(_ target: Int) -> Bool {
@@ -318,17 +373,55 @@ final class MXSession {
     }
 }
 
+struct MXTarget: Codable, Equatable {
+    let mouseID: String
+    let keyboardID: String
+    let mouse: Int
+    let keyboard: Int
+}
+
 @MainActor
 final class MXHardware: ObservableObject {
     @Published private(set) var states: [String: MXStatus] = [:]
     @Published var switchNotice = ""
     var onChange: (() -> Void)?
     var onLow: ((String) -> Void)?
+    var onSwitch: (() -> Void)?
+    var controlsVisible = false
+    var windowVisible: () -> Bool = { false }
     private var sessions = [String: MXSession]()
+    private var models = [String: String]()
+    private var identities = [String: String]()
     private var warned = Set<String>()
+    private let defaults: UserDefaults
+    private let targetKey = "mxQuickSwitch"
 
-    func attach(_ session: MXSession, id: String) {
+    init(defaults: UserDefaults = .standard) { self.defaults = defaults }
+
+    func ids(for model: String) -> [String] {
+        models.keys.filter { models[$0] == model }.sorted()
+    }
+
+    func name(_ id: String) -> String {
+        guard let model = models[id], let known = KnownDevice.all.first(where: { $0.id == model }) else { return id }
+        return ids(for: model).count == 1 ? known.model : "\(known.model) · \(id.suffix(6))"
+    }
+
+    var diagnosticPassed: Bool {
+        !states.isEmpty && states.values.allSatisfy { !$0.busy && $0.hasReading }
+    }
+
+    // Bindings are shared by model. Every hardware action addresses one connection.
+    func attach(_ session: MXSession, id: String, model: String, serial: String? = nil) {
         sessions[id] = session
+        models[id] = model
+        identities[id] = serial.flatMap { $0.isEmpty ? nil : model + ":" + $0 } ?? id
+        // A shared serial cannot identify either physical device after a disconnect.
+        if let identity = identities[id], let saved = savedTarget,
+           (saved.mouseID == identity || saved.keyboardID == identity), connection(identity) == nil {
+            defaults.removeObject(forKey: targetKey)
+            switchNotice = "Two devices share an identifier. Save the switch again after disconnecting one."
+        }
         session.changed = { [weak self, weak session] status in
             guard let self, self.sessions[id] === session else { return }
             self.states[id] = status
@@ -340,44 +433,74 @@ final class MXHardware: ObservableObject {
         session.refresh()
     }
 
-    func detach(_ session: MXSession, id: String) {
-        guard sessions[id] === session else { return }
+    func detach(_ session: MXSession) {
+        guard let id = sessions.first(where: { $0.value === session })?.key else { return }
         sessions[id] = nil
+        models[id] = nil
+        identities[id] = nil
+        warned.remove(id)
         states[id] = nil
         onChange?()
     }
 
     func refresh() { sessions.values.forEach { $0.refresh() } }
+    func pollBattery() {
+        if controlsVisible && windowVisible() { refresh() }
+        else { sessions.values.forEach { $0.pollBattery() } }
+    }
     func apply(_ change: MXChange, id: String) { sessions[id]?.apply(change) }
 
-    var quickTarget: (mouse: Int, keyboard: Int)? {
-        guard let pair = UserDefaults.standard.array(forKey: "mxQuickSwitch") as? [Int], pair.count == 2,
-              (0...2).contains(pair[0]), (0...2).contains(pair[1]) else { return nil }
-        return (pair[0], pair[1])
+    var hasSavedTarget: Bool { defaults.object(forKey: targetKey) != nil }
+
+    private func connection(_ identity: String) -> String? {
+        let matches = identities.keys.filter { identities[$0] == identity }
+        return matches.count == 1 ? matches.first : nil
     }
 
-    func saveTarget(mouse: Int, keyboard: Int) {
-        guard sessions["mx-master-3"]?.canSwitch(mouse) == true,
-              sessions["mx-keys-s"]?.canSwitch(keyboard) == true else { return }
-        UserDefaults.standard.set([mouse,keyboard], forKey: "mxQuickSwitch")
+    private var savedTarget: MXTarget? {
+        guard let data = defaults.data(forKey: targetKey) else { return nil }
+        return try? JSONDecoder().decode(MXTarget.self, from: data)
+    }
+
+    var quickTarget: MXTarget? {
+        guard let pair = savedTarget,
+              let m = connection(pair.mouseID), let k = connection(pair.keyboardID) else { return nil }
+        return MXTarget(mouseID: m, keyboardID: k, mouse: pair.mouse, keyboard: pair.keyboard)
+    }
+
+    func ready(_ pair: MXTarget) -> Bool {
+        sessions[pair.mouseID]?.kind == .mouse && sessions[pair.keyboardID]?.kind == .keyboard &&
+            sessions[pair.mouseID]?.canSwitch(pair.mouse) == true &&
+            sessions[pair.keyboardID]?.canSwitch(pair.keyboard) == true
+    }
+
+    func saveTarget(_ pair: MXTarget) {
+        guard ready(pair), let m = identities[pair.mouseID], let k = identities[pair.keyboardID],
+              connection(m) == pair.mouseID, connection(k) == pair.keyboardID,
+              let data = try? JSONEncoder().encode(MXTarget(mouseID: m, keyboardID: k,
+                                                           mouse: pair.mouse, keyboard: pair.keyboard)) else {
+            switchNotice = "Could not save. Check that both devices are ready and identifiable."
+            return
+        }
+        defaults.set(data, forKey: targetKey)
         switchNotice = "Quick switch added to the menu bar menu."
         onChange?()
     }
 
     func clearTarget() {
-        UserDefaults.standard.removeObject(forKey: "mxQuickSwitch")
+        defaults.removeObject(forKey: targetKey)
         switchNotice = ""
         onChange?()
     }
 
-    func switchBoth(mouse: Int, keyboard: Int) {
-        guard let m = sessions["mx-master-3"], let k = sessions["mx-keys-s"],
-              m.canSwitch(mouse), k.canSwitch(keyboard) else {
+    func switchBoth(_ pair: MXTarget) {
+        guard ready(pair), let m = sessions[pair.mouseID], let k = sessions[pair.keyboardID] else {
             switchNotice = "Check that both devices are connected and ready."
             return
         }
-        guard m.switchHost(mouse) else { switchNotice = "Mouse request failed. Keyboard stayed here."; return }
-        switchNotice = k.switchHost(keyboard)
+        guard m.switchHost(pair.mouse) else { switchNotice = "Mouse request failed. Keyboard stayed here."; return }
+        onSwitch?()
+        switchNotice = k.switchHost(pair.keyboard)
             ? "Requests sent. Use the physical buttons to return."
             : "Keyboard request failed. Use the mouse’s physical button to return."
     }

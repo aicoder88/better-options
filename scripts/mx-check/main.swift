@@ -13,10 +13,36 @@ func testEvents() {
     precondition(Trigger.mouseButton(2) == .middleButton && Trigger.mouseButton(3) == .sideButton)
     precondition(Trigger.mouseButton(4) == .forwardButton && Trigger.mouseButton(1) == nil)
     var pairing = SideButtonPairing()
-    precondition(pairing.shouldSwallow(button: 2, pressed: true, at: 1) { true })
-    precondition(!pairing.shouldSwallow(button: 4, pressed: true, at: 1) { false })
-    precondition(pairing.shouldSwallow(button: 2, pressed: false, at: 2) { false })
-    precondition(!pairing.shouldSwallow(button: 4, pressed: false, at: 2) { true })
+    precondition(pairing.shouldSwallow(button: 2, pressed: true) { true })
+    precondition(!pairing.shouldSwallow(button: 4, pressed: true) { false })
+    precondition(pairing.shouldSwallow(button: 2, pressed: false) { false })
+    precondition(!pairing.shouldSwallow(button: 4, pressed: false) { true })
+    let monitor = HIDDeviceMonitor()
+    let tap = EventTapController(deviceMonitor: monitor)
+    let button = CGEvent(mouseEventSource: nil, mouseType: .otherMouseDown,
+                         mouseCursorPosition: .zero, mouseButton: .center)!
+    button.setIntegerValueField(.mouseEventButtonNumber, value: 3)
+    var releases = [Int64]()
+    monitor.onButtonRelease = { number, _ in releases.append(number) }
+    var actions = 0
+    tap.onButton = { _, _ in actions += 1 }
+    precondition(tap.handle(type: .otherMouseDown, event: button) != nil)
+    monitor.recordButton(3, pressed: true, deviceID: "test")
+    precondition(tap.handle(type: .otherMouseUp, event: button) != nil)
+    monitor.recordButton(3, pressed: false, deviceID: "test")
+    precondition(monitor.consumeButtonPress(3, within: 1) == nil && actions == 0 && releases == [3])
+    tap.shouldHandleSideButton = { _, held in !held }
+    monitor.recordButton(3, pressed: true, deviceID: "test")
+    monitor.recordButton(3, pressed: false, deviceID: "test")
+    precondition(tap.handle(type: .otherMouseDown, event: button) == nil && actions == 1)
+    precondition(tap.handle(type: .otherMouseUp, event: button) == nil)
+    tap.shouldHandleSideButton = { _, held in held }
+    monitor.recordButton(3, pressed: true, deviceID: "test")
+    precondition(tap.handle(type: .otherMouseDown, event: button) == nil)
+    _ = tap.handle(type: .tapDisabledByTimeout, event: button)
+    precondition(actions == 4)
+    precondition(tap.handle(type: .otherMouseUp, event: button) == nil)
+    precondition(tap.handle(type: .otherMouseDown, event: button) != nil)
     print("10,000 pass-through events, zero extra references. Independent button pairing passed.")
 }
 
@@ -41,6 +67,14 @@ func testProfiles() {
     next.clearOverrides(app: "browser", deviceID: id, trigger: .sideButton)
     precondition(next.resolved(.sideButton, deviceID: id) == .previousApp)
     precondition(next.settings.profiles.count == 1)
+    for trigger in [Trigger.consumerKey(233), .thumbWheelRight] {
+        next.setAction(.handyPTT, for: trigger, deviceID: id, app: "editor")
+        next.activeApp = "editor"
+        precondition(!next.losesToggle(trigger, deviceID: id))
+        next.activeApp = "browser"
+        precondition(next.losesToggle(trigger, deviceID: id))
+        precondition(!next.losesToggle(.sideButton, deviceID: id))
+    }
     let wheel = WheelCoalescer()
     var steps = [Int]()
     wheel.onBatch = { steps.append($0.steps) }
@@ -65,6 +99,7 @@ final class SimulatedDevice {
     var sent: [(UInt8,UInt8,[UInt8])] = []
     var position = 0
     var power: UInt8 = 15
+    var level: UInt8 = 2
     var dpi: [UInt8] = [0,3,232]
     var mode: [UInt8] = [2,10,20]
     var fn: UInt8 = 0
@@ -92,8 +127,8 @@ final class SimulatedDevice {
                 precondition(index == f.tag + 20)
                 switch (f, function) {
                 case (.host, 0): data = [3,0,0]
-                case (.unified, 0): data = [4,2]
-                case (.unified, 1): data = [power,2,0]
+                case (.unified, 0): data = [15,2]
+                case (.unified, 1): data = [power,level,0]
                 case (.battery, 1): data = [4,0]
                 case (.battery, 0): data = [100,0,0]
                 case (.dpi, 1): data = [0,1,144,0xe0,50,15,160]
@@ -119,13 +154,20 @@ final class SimulatedDevice {
 
 @MainActor
 func testDevices() {
-    let hardware = MXHardware()
+    let suite = UUID().uuidString
+    let defaults = UserDefaults(suiteName: suite)!
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let hardware = MXHardware(defaults: defaults)
+    let silent = MXSession(kind: .mouse) { _,_,_ in false }
+    hardware.attach(silent, id: "silent", model: "mx-master-3")
+    precondition(!silent.status.busy && !hardware.diagnosticPassed)
+    hardware.detach(silent)
     let mouse = SimulatedDevice(.mouse)
     let keys = SimulatedDevice(.keyboard)
     var warnings = 0
     hardware.onLow = { _ in warnings += 1 }
-    hardware.attach(mouse.session, id: "mx-master-3")
-    hardware.attach(keys.session, id: "mx-keys-s")
+    hardware.attach(mouse.session, id: "m", model: "mx-master-3", serial: "A")
+    hardware.attach(keys.session, id: "k", model: "mx-keys-s", serial: "K")
     mouse.session.receive([0x11,0xff,0,3])
     mouse.session.receive([0x11,0xff,0,7] + Array(repeating: 0, count: 16))
     precondition(mouse.sent.count == 1)
@@ -157,17 +199,90 @@ func testDevices() {
     }
     precondition(keys.light[8..<14].elementsEqual([6,0,60,0,0,0]))
     keys.power = 50
+    keys.level = 4
     keys.session.refresh()
     keys.respond()
     precondition(!keys.session.status.low && warnings == 1)
     precondition(MXStatus.dpiList([0,0xe0,10]).isEmpty)
+    precondition(hardware.diagnosticPassed)
+    let start = mouse.sent.count + keys.sent.count
+    hardware.pollBattery()
+    mouse.respond()
+    keys.respond()
+    precondition(mouse.sent.count + keys.sent.count == start + 2)
+    hardware.controlsVisible = true
+    hardware.windowVisible = { true }
+    hardware.pollBattery()
+    precondition(mouse.sent.last?.0 == 0 && keys.sent.last?.0 == 0)
+    mouse.respond()
+    keys.respond()
+    hardware.controlsVisible = false
+    mouse.session.pollBattery()
+    let last = mouse.sent.last!
+    mouse.position += 1
+    mouse.session.receive([0x11,0xff,0xff,last.0,last.1,1] + Array(repeating: 0, count: 14))
+    mouse.session.pollBattery()
+    precondition(mouse.sent.last?.0 == 0)
+    mouse.respond()
+    func battery(_ state: UInt8) {
+        mouse.session.receive([0x11,0xff,MXFeature.battery.tag + 20,0,0,0,state] + Array(repeating: 0, count: 13))
+    }
+    battery(3)
+    precondition(mouse.session.status.batteryLabel.hasPrefix("Full") && !mouse.session.status.low)
+    battery(4)
+    precondition(mouse.session.status.batteryLabel.hasPrefix("Charging slowly") && !mouse.session.status.low)
+    mouse.session.receive([0x11,0xff,MXFeature.battery.tag + 20,0,255,0,0] + Array(repeating: 0, count: 13))
+    precondition(mouse.session.status.batteryLabel.hasPrefix("Charging slowly"))
+    keys.session.receive([0x11,0xff,MXFeature.unified.tag + 20,0,24,255,0] + Array(repeating: 0, count: 13))
+    precondition(keys.session.status.battery == "50%")
+    keys.power = 24
+    keys.level = 2
+    keys.session.pollBattery()
+    keys.respond()
+    precondition(keys.session.status.low && warnings == 2)
+    keys.light[1] = 0x95
+    keys.light[8] = 42
+    keys.session.apply(.light(false, 60))
+    keys.respond()
+    let command = keys.sent.last { $0.1 == 0x10 | MXFeature.light.tag }!.2
+    precondition(command[1] == 0x8d && command[6] == 42)
+    let pair = MXTarget(mouseID: "m", keyboardID: "k", mouse: 1, keyboard: 2)
+    let alternate = MXTarget(mouseID: "m", keyboardID: "k", mouse: 2, keyboard: 1)
+    var releases = 0
+    hardware.onSwitch = { releases += 1 }
+    defaults.set([1,2], forKey: "mxQuickSwitch")
+    precondition(hardware.quickTarget == nil)
+    hardware.saveTarget(pair)
+    precondition(hardware.quickTarget == pair)
+    mouse.session.apply(.dpi(800))
+    precondition(!hardware.ready(alternate))
+    hardware.saveTarget(alternate)
+    precondition(hardware.quickTarget == pair && hardware.switchNotice.contains("Could not save"))
+    hardware.switchBoth(pair)
+    precondition(releases == 0)
+    mouse.respond()
+    let second = SimulatedDevice(.mouse)
+    hardware.attach(second.session, id: "m2", model: "mx-master-3", serial: "B")
+    second.respond()
     let sent = mouse.sent.count
-    hardware.switchBoth(mouse: 0, keyboard: 1)
-    precondition(sent == mouse.sent.count)
-    hardware.switchBoth(mouse: 1, keyboard: 2)
-    precondition(mouse.sent.last?.2 == [1] && keys.sent.last?.2 == [2])
-    hardware.detach(keys.session, id: "mx-keys-s")
-    precondition(hardware.states["mx-keys-s"] == nil)
+    hardware.apply(.dpi(1600), id: "m2")
+    second.respond()
+    precondition(second.session.status.dpi == 1600 && mouse.sent.count == sent)
+    hardware.detach(second.session)
+    precondition(hardware.states["m"] != nil && hardware.states["m2"] == nil)
+    hardware.switchBoth(MXTarget(mouseID: "m", keyboardID: "k", mouse: 0, keyboard: 1))
+    precondition(sent == mouse.sent.count && releases == 0)
+    hardware.switchBoth(pair)
+    precondition(releases == 1 && mouse.sent.last?.2 == [1] && keys.sent.last?.2 == [2])
+    let duplicate = SimulatedDevice(.mouse)
+    hardware.attach(duplicate.session, id: "m3", model: "mx-master-3", serial: "A")
+    duplicate.respond()
+    precondition(hardware.quickTarget == nil)
+    hardware.detach(mouse.session)
+    precondition(hardware.quickTarget == nil && hardware.states["m3"] != nil)
+    hardware.detach(keys.session)
+    hardware.switchBoth(pair)
+    precondition(releases == 1 && hardware.quickTarget == nil && hardware.states["k"] == nil)
     print("Device discovery, battery warnings, DPI, SmartShift, Fn, backlight, readback and separate host slots passed.")
 }
 

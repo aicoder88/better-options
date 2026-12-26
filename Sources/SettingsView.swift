@@ -67,6 +67,7 @@ final class SettingsViewModel: ObservableObject {
     init(store: SettingsStore, deviceRegistry: DeviceRegistry) {
         self.store = store
         self.deviceRegistry = deviceRegistry
+        store.onBindingsChanged = { [weak self] in self?.reloadActions() }
         deviceRegistry.onChange = { [weak self] in self?.refresh() }
         refresh()
     }

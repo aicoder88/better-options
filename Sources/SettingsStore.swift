@@ -423,6 +423,7 @@ final class SettingsStore {
 
     /// Fires after any change that has been written to disk.
     var onChange: (() -> Void)?
+    var onBindingsChanged: (() -> Void)?
 
     /// Fires when a change could not be written. A change that vanishes with
     /// nothing said is the whole reason this exists.
@@ -482,6 +483,11 @@ final class SettingsStore {
     /// What a control does on a given mouse. A control nobody has bound is left
     /// alone.
     var activeApp = ""
+
+    func losesToggle(_ trigger: Trigger, deviceID: String) -> Bool {
+        let momentary = trigger.usage != nil || trigger == .thumbWheelLeft || trigger == .thumbWheelRight
+        return momentary && !resolved(trigger, deviceID: deviceID).isPushToTalk
+    }
 
     func resolved(_ trigger: Trigger, deviceID: String) -> Action {
         action(for: trigger, deviceID: deviceID, app: activeApp)
@@ -568,6 +574,7 @@ final class SettingsStore {
     }
 
     private func persist() {
+        defer { onBindingsChanged?() }
         do {
             try save()
         } catch {

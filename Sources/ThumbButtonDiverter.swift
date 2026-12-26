@@ -73,7 +73,7 @@ final class ThumbButtonDiverter {
         IOHIDManagerOpen(manager, IOOptionBits(kIOHIDOptionsTypeNone))
 
         refreshTimer = Timer.scheduledTimer(withTimeInterval: 300, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.hardware.refresh() }
+            MainActor.assumeIsolated { self?.hardware.pollBattery() }
         }
         refreshTimer?.tolerance = 30
         resendTimer = Timer.scheduledTimer(withTimeInterval: Self.resendInterval, repeats: true) { [weak self] _ in
@@ -145,14 +145,15 @@ final class ThumbButtonDiverter {
             return self.sendPacket(state, feature: index, command: command, params: params)
         }
         state.session = session
-        hardware.attach(session, id: known.id)
+        let serial = IOHIDDeviceGetProperty(device, kIOHIDSerialNumberKey as CFString) as? String
+        hardware.attach(session, id: UUID().uuidString, model: known.id, serial: serial)
     }
 
     private func remove(_ device: IOHIDDevice) {
         guard let state = devices.removeValue(forKey: Self.key(device)) else {
             return
         }
-        if let session = state.session { hardware.detach(session, id: state.deviceID) }
+        if let session = state.session { hardware.detach(session) }
         // The report buffer goes away with the state, so nothing may write
         // into it after this.
         IOHIDDeviceRegisterInputReportCallback(device, state.buffer, state.bufferSize, nil, nil)

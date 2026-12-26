@@ -29,6 +29,7 @@ final class SettingsWindowController: NSWindowController {
         window.center()
 
         super.init(window: window)
+        hardware?.windowVisible = { [weak window] in window?.isVisible == true }
     }
 
     @available(*, unavailable)
