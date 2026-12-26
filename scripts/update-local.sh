@@ -15,9 +15,27 @@ fi
 backup="$archive/BetterOptions-$(date +%Y%m%d-%H%M%S).app"
 
 codesign --verify --deep --strict "$app"
+case "${1:-}" in
+    "")
+        requirement="$(codesign -dr - "$app" 2>&1 | sed -n 's/^designated => //p')"
+        test -n "$requirement"
+        ;;
+    --apple-development)
+        # Explicit migration only. Pin the source and staged copy to the
+        # selected Apple certificate, never to an arbitrary replacement.
+        sourceBundle="$PWD/dist/AppleDevelopment/BetterOptions.app"
+        identity="${BETTER_OPTIONS_SIGNING_IDENTITY:-}"
+        test "${#identity}" -eq 40
+        case "$identity" in *[!A-Fa-f0-9]*) exit 2 ;; esac
+        security find-identity -v -p codesigning | awk -v id="$identity" '
+            $2 == id && /"Apple Development:/ { found = 1 }
+            END { exit !found }
+        '
+        requirement="anchor apple generic and identifier \"$label\" and certificate leaf = H\"$identity\""
+        ;;
+    *) echo "Usage: $0 [--apple-development]" >&2; exit 2 ;;
+esac
 codesign --verify --deep --strict "$sourceBundle"
-requirement="$(codesign -dr - "$app" 2>&1 | sed -n 's/^designated => //p')"
-test -n "$requirement"
 if ! codesign --verify -R="$requirement" "$sourceBundle"; then
     echo "Signing identity differs. Rebuild with the installed identity. The installed app is unchanged." >&2
     exit 1
@@ -25,6 +43,9 @@ fi
 test "$(plutil -extract Program raw "$plist")" = "$app/Contents/MacOS/BetterOptions"
 test "$(plutil -extract Label raw "$plist")" = "$label"
 launchctl print "$service" | grep -Fq "program = $app/Contents/MacOS/BetterOptions"
+if [ "${1:-}" = --apple-development ]; then
+    sh scripts/check-startup.sh "$sourceBundle"
+fi
 test ! -e "$backup"
 sudo -n true 2>/dev/null || sudo -v
 mkdir -p "$archive"
@@ -106,8 +127,16 @@ run_update() {
     swap_bundles
     codesign --verify --deep --strict "$app"
     start_and_check
+    if [ "${1:-}" = --apple-development ]; then
+        sh scripts/check-startup.sh "$app"
+        # Also check the actual login process. The isolated check does not
+        # start Bluetooth discovery, which can delay initial AppKit layout.
+        startup="$(/usr/bin/log show --style compact --last 1m --predicate "processID == $pid AND (category == \"WarnOnce\" OR subsystem == \"com.apple.appintents\")")"
+        echo "$startup" | grep -q 'Registered process with identifier'
+        if echo "$startup" | grep -q 'layoutSubtreeIfNeeded'; then return 1; fi
+    fi
     trap - EXIT HUP INT TERM
 }
 
-run_update
+run_update "$@"
 echo "Running Better Options $(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist") with process ID $pid"

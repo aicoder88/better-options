@@ -11,7 +11,7 @@ domain=test
 plist=test
 backup=test
 export app stage service domain plist backup
-for scenario in normal bootout interrupted failed-start failed-check failed-process; do
+for scenario in normal bootout interrupted failed-start failed-check failed-process failed-permissions; do
     export scenario
     printf old > "$app"
     printf new > "$stage"
@@ -19,6 +19,8 @@ for scenario in normal bootout interrupted failed-start failed-check failed-proc
         cat <<'MOCK'
 set -eu
 loaded=1
+if [ "$scenario" = failed-permissions ]; then set -- --apple-development; fi
+sh() { test "$scenario" != failed-permissions; }
 retried=0
 sudo() {
     test "$1" = -n && test "$2" = /usr/bin/python3 || exit 99
@@ -54,7 +56,7 @@ codesign() {
     test "$scenario" != failed-check
 }
 MOCK
-        sed -n '/^swap_bundles()/,/^run_update$/p' scripts/update-local.sh
+        sed -n '/^swap_bundles()/,/^run_update /p' scripts/update-local.sh
     ) | /bin/sh > "$stage.log"; then
         test "$scenario" = normal && test "$(cat "$app")" = new || exit 1
         grep -qx 'started new' "$stage.log"

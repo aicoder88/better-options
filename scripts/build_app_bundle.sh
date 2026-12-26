@@ -2,7 +2,14 @@
 set -eu
 
 ROOT_DIR="$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)"
-APP_DIR="$ROOT_DIR/dist/BetterOptions.app"
+case "${1:-}" in
+    "") APP_DIR="$ROOT_DIR/dist/BetterOptions.app" ;;
+    --apple-development)
+        : "${BETTER_OPTIONS_SIGNING_IDENTITY:?Choose the approved Apple Development certificate fingerprint}"
+        APP_DIR="$ROOT_DIR/dist/AppleDevelopment/BetterOptions.app"
+        ;;
+    *) echo "Usage: $0 [--apple-development]" >&2; exit 2 ;;
+esac
 MACOS_DIR="$APP_DIR/Contents/MacOS"
 RESOURCES_DIR="$APP_DIR/Contents/Resources"
 
@@ -41,7 +48,13 @@ archive_metadata
 # A fixed identity keeps the same signature across builds, so the grants stick.
 SIGNING_IDENTITY="${BETTER_OPTIONS_SIGNING_IDENTITY:-91CEC2476265A71B2046EE5A18CDAE87528AE625}"
 
-if security find-identity -v -p codesigning | grep -q "$SIGNING_IDENTITY"; then
+if [ "${1:-}" = --apple-development ]; then
+    security find-identity -v -p codesigning | awk -v id="$SIGNING_IDENTITY" '
+        $2 == id && /"Apple Development:/ { found = 1 }
+        END { exit !found }
+    ' || { echo "Approved Apple Development identity unavailable." >&2; exit 1; }
+    codesign --force --sign "$SIGNING_IDENTITY" --identifier com.dgcode88.betteroptions "$APP_DIR"
+elif security find-identity -v -p codesigning | grep -q "$SIGNING_IDENTITY"; then
     codesign --force --sign "$SIGNING_IDENTITY" --identifier com.dgcode88.betteroptions "$APP_DIR"
 else
     echo "WARNING: signing identity $SIGNING_IDENTITY not found; falling back to ad-hoc." >&2
