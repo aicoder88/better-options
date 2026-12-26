@@ -1,5 +1,9 @@
 # Decisions
 
+## 2026-12-26: Apple build installed on the Mac mini
+
+Both Accessibility and Input Monitoring passed before and after the switch. The login process registered with Shortcuts and started without a recursive layout warning. The read-only hardware check received replies from the MX Master 3 and MX Keys S. Future updates on this Mac should use the approved Apple Development identity and the `--apple-development` flag for both build and update. The previous installation is backed up in `~/.claude/archive-2026-08/BetterOptions-20261226-131725.app`.
+
 ## 2026-12-26: Separate app identity for the Apple build
 
 The owner approved a separate app ID after macOS rejected the new signature under the existing ID. Use `com.dgcode88.betteroptions.apple` for both the bundle and its signature. Preserve the local ID and its permissions. The launch agent still starts the same executable in Applications.
