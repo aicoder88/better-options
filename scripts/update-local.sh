@@ -31,7 +31,7 @@ case "${1:-}" in
             $2 == id && /"Apple Development:/ { found = 1 }
             END { exit !found }
         '
-        requirement="anchor apple generic and identifier \"$label\" and certificate leaf = H\"$identity\""
+        requirement="anchor apple generic and identifier \"$label.apple\" and certificate leaf = H\"$identity\""
         ;;
     *) echo "Usage: $0 [--apple-development]" >&2; exit 2 ;;
 esac
@@ -44,6 +44,7 @@ test "$(plutil -extract Program raw "$plist")" = "$app/Contents/MacOS/BetterOpti
 test "$(plutil -extract Label raw "$plist")" = "$label"
 launchctl print "$service" | grep -Fq "program = $app/Contents/MacOS/BetterOptions"
 if [ "${1:-}" = --apple-development ]; then
+    test "$(plutil -extract CFBundleIdentifier raw "$sourceBundle/Contents/Info.plist")" = "$label.apple"
     sh scripts/check-startup.sh "$sourceBundle"
 fi
 test ! -e "$backup"

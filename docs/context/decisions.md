@@ -1,5 +1,9 @@
 # Decisions
 
+## 2026-12-26: Separate app identity for the Apple build
+
+The owner approved a separate app ID after macOS rejected the new signature under the existing ID. Use `com.dgcode88.betteroptions.apple` for both the bundle and its signature. Preserve the local ID and its permissions. The launch agent still starts the same executable in Applications.
+
 ## 2026-12-26: Apple Development signing depends on input access
 
 The owner approved testing the Apple Development certificate for Better Options and keeping the working version if mouse or keyboard access fails. macOS accepted the Apple Team ID for Shortcuts. Launch Services reported neither Accessibility nor Input Monitoring for that signature. The original local signature retained both grants. Keep the two builds separate until a fresh check confirms both permissions for the Apple-signed copy.

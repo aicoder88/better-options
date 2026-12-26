@@ -25,6 +25,12 @@ strip -S -x "$ROOT_DIR/.build/release/BetterOptions"
 
 mkdir -p "$MACOS_DIR" "$RESOURCES_DIR"
 cp -X "$ROOT_DIR/AppBundle/Info.plist" "$APP_DIR/Contents/Info.plist"
+if [ "${1:-}" = --apple-development ]; then
+    info="$APP_DIR/Contents/Info.plist"
+    plutil -replace CFBundleIdentifier -string com.dgcode88.betteroptions.apple "$info"
+    plutil -replace CFBundleName -string "Better Options Apple" "$info"
+    plutil -replace CFBundleDisplayName -string "Better Options Apple" "$info"
+fi
 cp -X "$ROOT_DIR/.build/release/BetterOptions" "$MACOS_DIR/BetterOptions"
 chmod +x "$MACOS_DIR/BetterOptions"
 
@@ -53,7 +59,7 @@ if [ "${1:-}" = --apple-development ]; then
         $2 == id && /"Apple Development:/ { found = 1 }
         END { exit !found }
     ' || { echo "Approved Apple Development identity unavailable." >&2; exit 1; }
-    codesign --force --sign "$SIGNING_IDENTITY" --identifier com.dgcode88.betteroptions "$APP_DIR"
+    codesign --force --sign "$SIGNING_IDENTITY" --identifier com.dgcode88.betteroptions.apple "$APP_DIR"
 elif security find-identity -v -p codesigning | grep -q "$SIGNING_IDENTITY"; then
     codesign --force --sign "$SIGNING_IDENTITY" --identifier com.dgcode88.betteroptions "$APP_DIR"
 else

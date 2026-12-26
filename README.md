@@ -76,6 +76,8 @@ The menu waits for the initial AppKit layout before attaching its icon and start
 
 The local certificate has no Apple Team ID. For Shortcuts registration, set `BETTER_OPTIONS_SIGNING_IDENTITY` to the approved Apple Development certificate fingerprint and use `sh scripts/build_app_bundle.sh --apple-development`. The separate build stays in `dist/AppleDevelopment/BetterOptions.app` outside Git.
 
+The Apple build uses `com.dgcode88.betteroptions.apple` so macOS can keep the local app’s permissions intact. Both builds use the same settings file. If macOS lists both as BetterOptions.app, use Choose App and select the exact path above. Keep the existing login service label and executable path.
+
 Before switching, check that build with `sh scripts/check-startup.sh dist/AppleDevelopment/BetterOptions.app`. A missing grant requires owner action in macOS Privacy & Security. Keep the existing app running until the new build passes. For an explicitly approved migration, `sh scripts/update-local.sh --apple-development` verifies the selected Apple identity and checks the candidate before unloading the old service. It checks both the installed permissions and the actual login process after startup. A failed post-install check invokes rollback. Use the same Apple identity for subsequent upgrades.
 
 ### If an upgrade refuses the signature

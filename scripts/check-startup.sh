@@ -5,7 +5,13 @@ set -eu
 cd "$(dirname "$0")/.."
 app="${1:-$PWD/dist/BetterOptions.app}"
 codesign --verify --deep --strict "$app"
-test "$(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist")" = com.dgcode88.betteroptions
+bundleID="$(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist")"
+case "$bundleID" in
+    com.dgcode88.betteroptions) ;;
+    com.dgcode88.betteroptions.apple) test -z "${2:-}" ;;
+    *) exit 1 ;;
+esac
+codesign --verify -R="identifier \"$bundleID\"" "$app"
 # Older builds ignore the option and would start a second remapper.
 LC_ALL=C grep -aFq -- 'BetterOptions startup check menu=' "$app/Contents/MacOS/BetterOptions" || {
     echo 'Build does not support the startup check.' >&2
