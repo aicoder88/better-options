@@ -421,6 +421,13 @@ final class SettingsStore {
     /// the app never behaves one way while the file says another.
     private var lastSavedSettings: Settings
 
+    private enum SavePolicy {
+        case createOnly, replace, blocked(CocoaError.Code)
+    }
+
+    // Until a successful load or first save, we own no file to replace.
+    private var savePolicy = SavePolicy.createOnly
+
     /// Fires after any change that has been written to disk.
     var onChange: (() -> Void)?
     var onBindingsChanged: (() -> Void)?
@@ -441,22 +448,40 @@ final class SettingsStore {
         self.lastSavedSettings = self.settings
     }
 
-    /// Loads the file if it is there. A missing or unreadable file leaves the
-    /// defaults in memory and writes nothing, so a bad read never wipes
-    /// somebody's bindings.
+    /// Keep the last good settings in memory on failure. Only a successful
+    /// reload may restore write access after a read or decoding error.
     @discardableResult
     func load() -> Bool {
-        guard let data = try? Data(contentsOf: fileURL),
-              let loaded = try? JSONDecoder().decode(Settings.self, from: data) else {
+        let data: Data
+        do {
+            data = try Data(contentsOf: fileURL)
+        } catch {
+            let code = (error as? CocoaError)?.code ?? .fileReadUnknown
+            if case .createOnly = savePolicy, code == .fileReadNoSuchFile {
+                return false
+            }
+            savePolicy = .blocked(code)
             return false
         }
 
+        guard let loaded = try? JSONDecoder().decode(Settings.self, from: data) else {
+            savePolicy = .blocked(.fileReadCorruptFile)
+            return false
+        }
         settings = loaded
         lastSavedSettings = loaded
+        savePolicy = .replace
         return true
     }
 
     func save() throws {
+        let options: Data.WritingOptions
+        switch savePolicy {
+        case .createOnly: options = .withoutOverwriting
+        case .replace: options = .atomic
+        case .blocked(let code): throw CocoaError(code)
+        }
+
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         let data = try encoder.encode(settings)
@@ -465,7 +490,8 @@ final class SettingsStore {
             at: fileURL.deletingLastPathComponent(),
             withIntermediateDirectories: true
         )
-        try data.write(to: fileURL, options: .atomic)
+        try data.write(to: fileURL, options: options)
+        savePolicy = .replace
         lastSavedSettings = settings
     }
 

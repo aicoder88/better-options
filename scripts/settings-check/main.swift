@@ -3,8 +3,7 @@
 //
 // Run it with: ./scripts/check-settings.sh
 //
-// It never writes to the real settings file. Every write goes to a throwaway
-// copy in a temporary folder.
+// Only fixture data is used. No live settings are read or written.
 
 import Foundation
 
@@ -69,7 +68,9 @@ func expectEqual<T: Equatable>(_ actual: T, _ wanted: T, _ what: String) {
     }
 }
 
-let scratch = FileManager.default.temporaryDirectory
+let temporaryRoot = ProcessInfo.processInfo.environment["TMPDIR"].map { URL(fileURLWithPath: $0, isDirectory: true) }
+    ?? FileManager.default.temporaryDirectory
+let scratch = temporaryRoot
     .appendingPathComponent("better-options-settings-check-" + UUID().uuidString, isDirectory: true)
 try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
 defer { try? FileManager.default.removeItem(at: scratch) }
@@ -98,25 +99,20 @@ func checkRoundTripKeepsEveryByte(of original: Data, _ what: String) throws {
         print("  ok   \(what): saving changed nothing (\(original.count) bytes)")
     } else {
         print("  FAIL \(what): saving changed the file")
-        print("--- was ---")
-        print(String(data: original, encoding: .utf8) ?? "<not text>")
-        print("--- now ---")
-        print(String(data: rewritten, encoding: .utf8) ?? "<not text>")
         failures.append(what)
     }
 }
 
+if CommandLine.arguments.dropFirst().first == "--mismatch-probe" {
+    // Whitespace changes on save. The marker must never appear in either output stream.
+    let compact = #"{"bindings":[{"deviceID":"test","trigger":{"newKey":{}},"action":"SYNTHETIC_PRIVACY_MARKER"}],"enabled":true,"version":1}"#
+    try checkRoundTripKeepsEveryByte(of: Data(compact.utf8), "synthetic mismatch")
+    try FileManager.default.removeItem(at: scratch)
+    exit(failures.isEmpty ? 0 : 1)
+}
+
 print("Settings round trip")
 try checkRoundTripKeepsEveryByte(of: Data(recoveredSettingsJSON.utf8), "recovered 0.2 file")
-
-let live = SettingsStore.defaultFileURL
-if FileManager.default.fileExists(atPath: live.path) {
-    let before = try Data(contentsOf: live)
-    try checkRoundTripKeepsEveryByte(of: before, "the real file on this Mac")
-    expect(try Data(contentsOf: live) == before, "the real file was left alone")
-} else {
-    print("  skip no settings file at \(live.path)")
-}
 
 print("Reading the saved bindings")
 do {
@@ -197,6 +193,76 @@ do {
     expectEqual(store.action(for: .thumbWheelLeft, deviceID: "mx-master-3"), .volumeUp, "falls back to wheel left = volume up")
     expectEqual(store.action(for: .sideButton, deviceID: "mx-master-3"), .previousApp, "falls back to side button = Switch to Last App")
     expectEqual(store.action(for: .thumbButton, deviceID: "mx-master-3"), .handyPTT, "and thumb button = Handy")
+    store.isEnabled = false
+    let reopened = SettingsStore(fileURL: missing)
+    expect(reopened.load() && !reopened.isEnabled, "first edit creates a new file")
+}
+
+print("Failed settings loads")
+do {
+    let bad = Data("{\"bindings\":".utf8)
+    let copy = try workingCopy(of: bad)
+    let store = SettingsStore(fileURL: copy)
+    var failuresReported = 0
+    store.onSaveFailure = { _ in failuresReported += 1 }
+    expect(!store.load(), "malformed settings are rejected")
+    let before = store.settings
+    store.setAction(.toggleMute, for: .sideButton, deviceID: store.defaultDeviceID)
+    expect(try Data(contentsOf: copy) == bad, "an edit preserves malformed bytes")
+    expect(store.settings == before, "the failed edit is rolled back")
+    store.resetToDefaults()
+    expect(try Data(contentsOf: copy) == bad, "reset preserves malformed bytes")
+    expectEqual(failuresReported, 2, "each rejected change reports once")
+    do {
+        try store.save()
+        expect(false, "direct save rejects a failed load")
+    } catch {
+        expect(try Data(contentsOf: copy) == bad, "direct save preserves malformed bytes")
+    }
+
+    let repaired = Data("""
+    {"bindings":[{"deviceID":"test","trigger":{"futureKey":{}},"action":"futureAction"}],"enabled":false,"version":1}
+    """.utf8)
+    try repaired.write(to: copy)
+    expect(store.load(), "a repaired file reloads")
+    store.reverseWheel = true
+    let reopened = SettingsStore(fileURL: copy)
+    expect(reopened.load() && reopened.reverseWheel, "editing works after recovery")
+    expect(reopened.action(for: Trigger(rawValue: "futureKey"), deviceID: "test").rawValue == "futureAction",
+           "an unknown trigger and action survive recovery and editing")
+
+    try bad.write(to: copy)
+    expect(!store.load(), "a later malformed file also fails to load")
+    store.isEnabled = true
+    expect(try Data(contentsOf: copy) == bad && !store.isEnabled, "failed reload protects disk and restores the toggle")
+}
+
+do {
+    // A directory in place of the file causes a real read error. Restore a
+    // readable file before editing to distinguish the error from a failed write.
+    let path = try workingCopy(of: nil)
+    try FileManager.default.createDirectory(at: path, withIntermediateDirectories: false)
+    let store = SettingsStore(fileURL: path)
+    expect(!store.load(), "a read error is reported")
+    try FileManager.default.removeItem(at: path)
+    let original = Data(recoveredSettingsJSON.utf8)
+    try original.write(to: path)
+    store.reverseWheel = true
+    expect(try Data(contentsOf: path) == original, "a read failure blocks later overwrites")
+    expect(!store.reverseWheel, "the rejected change is undone")
+    expect(store.load(), "a readable file restores access")
+    store.reverseWheel = true
+    expect(store.load() && store.reverseWheel, "the recovered file can be edited")
+}
+
+do {
+    let late = try workingCopy(of: nil)
+    let second = SettingsStore(fileURL: late)
+    expect(!second.load(), "another new file is missing")
+    let original = Data(recoveredSettingsJSON.utf8)
+    try original.write(to: late)
+    second.resetToDefaults()
+    expect(try Data(contentsOf: late) == original, "a file created since first use is not replaced")
 }
 
 // A name this build has never heard of has to be left alone rather than
@@ -349,7 +415,6 @@ do {
 print("A settings file that cannot be written")
 do {
     let blocked = scratch.appendingPathComponent("blocked", isDirectory: false)
-    try Data("not a folder".utf8).write(to: blocked)
     let unwritable = blocked.appendingPathComponent("settings.json")
 
     let store = SettingsStore(fileURL: unwritable)
@@ -357,6 +422,8 @@ do {
     store.onSaveFailure = { _ in reported += 1 }
 
     expect(!store.load(), "there is nothing to load")
+    // Block the directory only after loading so this still tests a write failure.
+    try Data("not a folder".utf8).write(to: blocked)
     store.setAction(.toggleMute, for: .sideButton, deviceID: "mx-master-3")
 
     expectEqual(reported, 1, "the failed write is reported once")
