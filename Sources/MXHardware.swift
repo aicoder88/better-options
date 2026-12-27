@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 import Combine
 
 enum MXFeature: UInt16, CaseIterable {
@@ -393,11 +394,16 @@ final class MXHardware: ObservableObject {
     private var models = [String: String]()
     private var identities = [String: String]()
     private var warned = Set<String>()
+    private let ambiguousKey = "mxAmbiguousSerials"
     private var ambiguousSerials = Set<String>()
+    private var sharedFingerprints: Set<Data>
     private let defaults: UserDefaults
     private let targetKey = "mxQuickSwitch"
 
-    init(defaults: UserDefaults = .standard) { self.defaults = defaults }
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        sharedFingerprints = Set(defaults.array(forKey: ambiguousKey) as? [Data] ?? [])
+    }
 
     func ids(for model: String) -> [String] {
         models.keys.filter { models[$0] == model }.sorted()
@@ -416,28 +422,34 @@ final class MXHardware: ObservableObject {
     func attach(_ session: MXSession, id: String, model: String, serial: String? = nil) {
         sessions[id] = session
         models[id] = model
-        identities[id] = serial.flatMap { $0.isEmpty ? nil : model + ":" + $0 } ?? id
-        // Once two devices share a serial, keep their alerts independent.
-        if let identity = identities[id], identity != id, connection(identity) == nil {
-            ambiguousSerials.insert(identity)
+        let identity = serial.flatMap { $0.isEmpty ? nil : model + ":" + $0 } ?? id
+        identities[id] = identity
+        // Remember only a fingerprint for future connections with this shared serial.
+        if identity != id {
+            let fingerprint = Data(SHA256.hash(data: Data(identity.utf8)))
+            if hasTwin(id, identity),
+               sharedFingerprints.insert(fingerprint).inserted {
+                defaults.set(Array(sharedFingerprints), forKey: ambiguousKey)
+            }
+            if sharedFingerprints.contains(fingerprint) { ambiguousSerials.insert(identity) }
+        }
+        if ambiguousSerials.contains(identity) {
             if warned.remove(identity) != nil {
                 for (other, value) in identities where value == identity && other != id {
                     warned.insert(other)
                 }
             }
-        }
-        // A shared serial cannot identify either physical device after a disconnect.
-        if let identity = identities[id], let saved = savedTarget,
-           (saved.mouseID == identity || saved.keyboardID == identity), connection(identity) == nil {
-            defaults.removeObject(forKey: targetKey)
-            switchNotice = "Two devices share an identifier. Save the switch again after disconnecting one."
+            if let saved = savedTarget, [saved.mouseID, saved.keyboardID].contains(where: {
+                $0 == identity || identities[$0] == identity
+            }) {
+                defaults.removeObject(forKey: targetKey)
+                switchNotice = "Two devices share an identifier. Save the switch again after disconnecting one."
+            }
         }
         session.changed = { [weak self, weak session] status in
             guard let self, self.sessions[id] === session else { return }
             self.states[id] = status
-            guard let identity = self.identities[id] else { return }
-            // Preserve a low period across reconnects only for identifiable devices.
-            let warningKey = self.ambiguousSerials.contains(identity) ? id : identity
+            guard let warningKey = self.connectionIdentity(id) else { return }
             if status.low {
                 if self.warned.insert(warningKey).inserted { self.onLow?(id) }
             } else if status.sampled != nil { self.warned.remove(warningKey) }
@@ -465,9 +477,21 @@ final class MXHardware: ObservableObject {
 
     var hasSavedTarget: Bool { defaults.object(forKey: targetKey) != nil }
 
+    // A serial known to be shared stays unsafe after a restart. Like a device
+    // without a serial, the chosen twin is addressable only for this connection.
+    private func connectionIdentity(_ id: String) -> String? {
+        guard let identity = identities[id] else { return nil }
+        return ambiguousSerials.contains(identity) ? id : identity
+    }
+
+    private func hasTwin(_ id: String, _ identity: String) -> Bool {
+        identities.contains { $0.key != id && $0.value == identity }
+    }
+
     private func connection(_ identity: String) -> String? {
-        let matches = identities.keys.filter { identities[$0] == identity }
-        return matches.count == 1 ? matches.first : nil
+        guard let id = identities.keys.first(where: { connectionIdentity($0) == identity }),
+              let serial = identities[id], !hasTwin(id, serial) else { return nil }
+        return id
     }
 
     private var savedTarget: MXTarget? {
@@ -488,7 +512,7 @@ final class MXHardware: ObservableObject {
     }
 
     func saveTarget(_ pair: MXTarget) {
-        guard ready(pair), let m = identities[pair.mouseID], let k = identities[pair.keyboardID],
+        guard ready(pair), let m = connectionIdentity(pair.mouseID), let k = connectionIdentity(pair.keyboardID),
               connection(m) == pair.mouseID, connection(k) == pair.keyboardID,
               let data = try? JSONEncoder().encode(MXTarget(mouseID: m, keyboardID: k,
                                                            mouse: pair.mouse, keyboard: pair.keyboard)) else {

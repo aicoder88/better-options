@@ -200,8 +200,8 @@ struct Action: RawRepresentable, Hashable, Codable {
 
     var shortcut: (code: UInt16, modifiers: UInt64, label: String)? {
         guard rawValue.hasPrefix("key:") else { return nil }
-        let fields = rawValue.split(separator: ":", maxSplits: 3)
-        guard fields.count == 4, let code = UInt16(fields[1]), code < 128,
+        let fields = rawValue.split(separator: ":", maxSplits: 3, omittingEmptySubsequences: false)
+        guard fields.count == 4, !fields[3].isEmpty, let code = UInt16(fields[1]), code < 128,
               let flags = UInt64(fields[2]), flags & ~UInt64(0x1e0000) == 0,
               ![54,55,56,57,58,59,60,61,62,63].contains(code) else { return nil }
         return (code, flags, String(fields[3]))

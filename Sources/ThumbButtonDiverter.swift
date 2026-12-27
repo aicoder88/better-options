@@ -145,7 +145,8 @@ final class ThumbButtonDiverter {
         }
         state.session = session
         let serial = IOHIDDeviceGetProperty(device, kIOHIDSerialNumberKey as CFString) as? String
-        hardware.attach(session, id: state.owner.uuidString, model: known.id, serial: serial)
+        // A diagnostic must not update saved device identities or shortcuts.
+        hardware.attach(session, id: state.owner.uuidString, model: known.id, serial: readOnly ? nil : serial)
     }
 
     private func remove(_ device: IOHIDDevice) {
