@@ -277,6 +277,21 @@ func testDevices() {
     hardware.saveTarget(pair)
     precondition(hardware.quickTarget == pair)
     let saved = defaults.data(forKey: "mxQuickSwitch")!
+    // Keep both saved device identities valid so only the slot can reject the pair.
+    let ids = try! JSONDecoder().decode(MXTarget.self, from: saved)
+    let slots = [(Int.max, false), (Int.min, false), (-1, false), (3, false), (0, true), (1, true), (2, true)]
+    for (slot, valid) in slots {
+        for (m, k) in [(slot, 1), (1, slot)] {
+            let target = MXTarget(mouseID: ids.mouseID, keyboardID: ids.keyboardID, mouse: m, keyboard: k)
+            defaults.set(try! JSONEncoder().encode(target), forKey: "mxQuickSwitch")
+            let expected = valid ? MXTarget(mouseID: "m", keyboardID: "k", mouse: m, keyboard: k) : nil
+            guard hardware.quickTarget == expected else {
+                print("FAIL: wrong menu target for switch slots \(m), \(k)")
+                exit(1)
+            }
+        }
+    }
+    defaults.set(saved, forKey: "mxQuickSwitch")
     let stable = MXHardware(defaults: defaults)
     let stableMouse = SimulatedDevice(.mouse), stableKeys = SimulatedDevice(.keyboard)
     stable.attach(stableMouse.session, id: "mouse", model: "mx-master-3", serial: "A")

@@ -376,11 +376,11 @@ final class AppCoordinator: NSObject {
         let action = settingsStore.resolved(trigger, deviceID: bindingDeviceID)
 
         if action.isPushToTalk {
-            guard handy.isReady else {
+            // A wheel tick or media key must not end a button's hold.
+            guard holdingOwner == nil, handy.isReady else {
                 return
             }
             handy.togglePTT()
-            holdingOwner = nil
             holdingTrigger = handy.isHolding ? trigger : nil
             holdingDeviceID = handy.isHolding ? bindingDeviceID : nil
             syncThumbButton()

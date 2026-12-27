@@ -199,6 +199,24 @@ do {
 }
 
 print("Failed settings loads")
+for trigger in [#"{}"#, #"{"sideButton":{},"futureKey":{}}"#] {
+    let data = Data("""
+    {"bindings":[{"deviceID":"test","trigger":\(trigger),"action":"volumeUp"}],"enabled":true,"version":1}
+    """.utf8)
+    let copy = try workingCopy(of: data)
+    let store = SettingsStore(fileURL: copy)
+    expect(!store.load(), "a trigger must name exactly one control")
+    store.isEnabled = false
+    store.resetToDefaults()
+    expect(try Data(contentsOf: copy) == data, "edit and reset preserve an invalid trigger")
+    do {
+        try store.save()
+        expect(false, "direct save rejects an invalid trigger")
+    } catch {
+        expect(try Data(contentsOf: copy) == data, "direct save preserves an invalid trigger")
+    }
+}
+
 do {
     let bad = Data("{\"bindings\":".utf8)
     let copy = try workingCopy(of: bad)

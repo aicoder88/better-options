@@ -1,12 +1,13 @@
 # Protect Better Options settings after a read failure
 
 Keep the original settings intact after a failed load. Use only fake settings in the checks.
-One writer handles both changes together for audit findings B1 and B12.
+One writer handles these steps in order because both use the same store and checks.
 
 | Part | Result |
 | --- | --- |
 | Settings store | Only a new file or a successfully loaded file can be saved. |
 | Settings check | A failed comparison reports no settings content. |
+| Device controls | A held recording keeps its owner. Only valid switch slots reach the menu. |
 
 1. DONE Keep the 0.2 format from `docs/plans/rebuild-v0.2-and-add-gvoice.md` and guard edits, resets and direct saves after a failed read or decode. [astra/high]
    -> verify: In a sandbox with a fake home and no network, run `sh scripts/check-settings.sh`. Compare bytes after failures and test first use, recovery, unknown names, repeat loads and a deliberate mismatch.
@@ -17,6 +18,18 @@ One writer handles both changes together for audit findings B1 and B12.
    Writes: Sources/SettingsStore.swift
    Writes: scripts/check-settings.sh
    Writes: scripts/settings-check/main.swift
+
+2. Keep held recordings active during wheel and media key presses (B5), reject invalid saved switch slots (B8) and refuse triggers with multiple names without overwriting the file (B10). [astra/high]
+   -> verify: In the same offline sandbox, exercise the coordinator methods with simulated inputs. Check both recording modes, slots 0 through 2 and invalid extremes on either device. Run the settings check with one unknown trigger and a malformed trigger, then compare the saved bytes after rejected changes.
+   Passed: On 2026-12-27 the wheel and media key each ended a held recording before the fix. Both now preserve it until the original owner releases the button. Unowned taps still start and stop recording. All 14 saved slot cases passed. The largest integer previously reached the menu and overflowed on addition. Valid slots still display as 1, 2 and 3.
+   Evidence: The Swift interpreter ran the actual hold, toggle, saved target and menu methods with fake external calls and in-memory device preferences. Three checks failed for a two-key trigger before the fix. All 128 settings checks now pass, including byte preservation and a single unknown name.
+   Revision: 51ed72a638c1f985f019b7ec4cde1c4bf3355b00 plus the five Swift files below. Their combined diff with full Git object IDs has SHA-256 b22ceb7c8747c92e9f16cb1f4c05b2393d700b1dd5a546f525497d09c911a091.
+   Pending check: Independent review and the broader offline build and device checks.
+   Writes: Sources/AppCoordinator.swift
+   Writes: Sources/MXHardware.swift
+   Writes: Sources/SettingsStore.swift
+   Writes: scripts/settings-check/main.swift
+   Writes: scripts/mx-check/main.swift
 
 ## Traps
 

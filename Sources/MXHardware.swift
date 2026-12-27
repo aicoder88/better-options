@@ -501,6 +501,7 @@ final class MXHardware: ObservableObject {
 
     var quickTarget: MXTarget? {
         guard let pair = savedTarget,
+              (0...2).contains(pair.mouse), (0...2).contains(pair.keyboard),
               let m = connection(pair.mouseID), let k = connection(pair.keyboardID) else { return nil }
         return MXTarget(mouseID: m, keyboardID: k, mouse: pair.mouse, keyboard: pair.keyboard)
     }
