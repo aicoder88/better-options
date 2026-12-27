@@ -134,6 +134,16 @@ final class SimulatedDevice {
     }
     init(_ kind: DeviceType) { self.kind = kind }
 
+    // Compare the actual requests with fixed examples from the supported behavior.
+    // The simulator below uses the app's own feature tags and lookup values.
+    func checkRequests(_ expected: [[UInt8]], since start: Int, _ label: String) {
+        let actual = sent.dropFirst(start).map { [$0.0, $0.1] + $0.2 }
+        guard actual == expected else {
+            print("FAIL: \(label) requests differ. Expected \(expected), got \(actual)")
+            exit(1)
+        }
+    }
+
     func respond() {
         while position < sent.count {
             let (index, cmd, bytes) = sent[position]
@@ -195,16 +205,39 @@ func testDevices() {
     precondition(mouse.sent.count == 1)
     mouse.respond()
     keys.respond()
+    // Each row is the simulated index, command byte and transmitted parameters.
+    mouse.checkRequests([
+        [0,3,0x18,0x14], [0,1,0x10,0], [0,2,0x10,4], [0,6,0x22,1], [0,5,0x21,0x10],
+        [23,3], [21,0x11], [21,1], [26,0x16], [26,0x26], [25,5]
+    ], since: 0, "Mouse discovery")
+    keys.checkRequests([
+        [0,3,0x18,0x14], [0,2,0x10,4], [0,1,0x10,0], [0,7,0x40,0xa3], [0,4,0x19,0x82],
+        [23,3], [22,2], [22,0x12], [27,7,0xff], [24,4]
+    ], since: 0, "Keyboard discovery")
     precondition(warnings == 1 && keys.session.status.low && mouse.session.status.battery == "Full")
     precondition(mouse.session.status.speeds.count == 73)
     precondition(keys.session.status.speeds.isEmpty)
     let count = mouse.sent.count
     mouse.session.apply(.dpi(403))
     precondition(count == mouse.sent.count)
-    for change in [MXChange.dpi(1600), .wheel(2,255), .wheel(2,15)] {
+    let mouseWrites: [(MXChange, [[UInt8]])] = [
+        (.dpi(1600), [[26,0x36,0,6,64], [26,0x26]]),
+        (.wheel(2,255), [[25,0x15,2,255,0], [25,5]]),
+        (.wheel(2,15), [[25,0x15,2,15,0], [25,5]])
+    ]
+    for (change, requests) in mouseWrites {
+        let start = mouse.sent.count
         mouse.session.apply(change)
         mouse.respond()
+        mouse.checkRequests(requests, since: start, "Mouse write and readback")
         precondition(change.matches(mouse.session.status) && !mouse.session.status.busy)
+    }
+    let mouseStatus = mouse.session.status
+    guard mouseStatus.dpi == 1600, mouseStatus.mode == 2, mouseStatus.threshold == 15,
+          !MXChange.dpi(800).matches(mouseStatus), !MXChange.wheel(1,15).matches(mouseStatus),
+          !MXChange.wheel(2,16).matches(mouseStatus), MXChange.wheel(2,0).matches(mouseStatus) else {
+        print("FAIL: mouse readback accepted the wrong DPI, wheel mode or threshold")
+        exit(1)
     }
     mouse.acceptWrites = false
     mouse.session.apply(.dpi(800))
@@ -214,10 +247,24 @@ func testDevices() {
     keys.session.apply(.fn(false))
     keys.respond()
     precondition(keys.session.status.fn == false && keys.fn == 1)
-    for change in [MXChange.fn(true), .light(true, 120), .light(false, 120)] {
+    let keyWrites: [(MXChange, [[UInt8]])] = [
+        (.fn(true), [[27,0x17,0,0], [27,7,0xff]]),
+        (.light(true,120), [[24,4], [24,0x14,1,13,0xff,2,24,0,6,0,60,0,0,0], [24,4]]),
+        (.light(false,120), [[24,4], [24,0x14,0,13,0xff,2,24,0,6,0,60,0,0,0], [24,4]])
+    ]
+    for (change, requests) in keyWrites {
+        let start = keys.sent.count
         keys.session.apply(change)
         keys.respond()
+        keys.checkRequests(requests, since: start, "Keyboard write and readback")
         precondition(change.matches(keys.session.status))
+    }
+    let keyStatus = keys.session.status
+    guard keyStatus.fn == true, keyStatus.light == [0,13,61,3,0,2,24,0,6,0,60,0,0,0,0,0],
+          !MXChange.fn(false).matches(keyStatus), !MXChange.light(true,120).matches(keyStatus),
+          !MXChange.light(false,125).matches(keyStatus) else {
+        print("FAIL: keyboard readback accepted the wrong Fn setting, light state or timeout")
+        exit(1)
     }
     precondition(keys.light[8..<14].elementsEqual([6,0,60,0,0,0]))
     keys.power = 50
