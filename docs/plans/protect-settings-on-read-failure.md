@@ -31,13 +31,27 @@ One writer handles these steps in order because they share the store or device c
    Writes: scripts/settings-check/main.swift
    Writes: scripts/mx-check/main.swift
 
-3. Check simulated MX feature discovery, outgoing commands and readback against fixed examples for the supported behavior (B13). [astra/high]
+3. DONE Check simulated MX feature discovery, outgoing commands and readback against fixed examples for the supported behavior (B13). [astra/high]
    -> verify: In an offline sandbox with fake preferences, run the MX checks on the unchanged app sources. Repeat with deliberate changes in memory to the host and DPI identifiers, a wheel command and the matching rule. Each altered case must fail for the intended reason.
    Passed: On 2026-12-27 the MX check compiled directly from this checkout and passed, including 10,000 simulated events. No temporary source changes were needed.
    Evidence: The old check passed all four altered cases. The new check rejected host 0x1815 and DPI 0x2202 during discovery, a wheel write ending in 1 instead of 0, and a matcher that ignored wheel thresholds. The unaltered control passed both times.
    Revision: 2260d0737b8f503b6fe521615ebf7ab6546f7a4d with MX check SHA-256 1d1ab74458d41557b0182bbb0d139333f84dc0fd6f82731427a80f049dc2a45d.
-   Pending check: Independent review and replay before commit.
+   Evidence: The independent reviewer confirmed that changes to host and DPI discovery, the wheel command byte and the DPI and Fn matching rules failed. Unchanged controls passed before and after the altered cases.
    Writes: scripts/mx-check/main.swift
+
+4. Check device name matching (B14) and simplify the side button check, preview item, save notifications, wheel range, device argument, event mask and scroll test (B28, B17a, B22, B22a, B18a, B21a, B21b). [astra/high]
+   -> verify: In an offline sandbox compare the original and revised masks, scroll fields and physical wheel signs. Check model IDs, wheel limits, successful and failed save notifications and button pairing. Verify the preview selector and both device callers. Build with one Swift job without launching the app.
+   Passed: On 2026-12-27 all 134 settings checks, the deliberate mismatch, side button pairing, wheel and MX simulations including 10,000 events passed. The one-job offline Swift build passed. No app, hardware or installer ran.
+   Evidence: The old 128 checks accepted a matcher restricted to exact names. Four new checks caught it. The 3S and 3 Mac names still resolve to the saved Master 3 ID. The keyboard and unknown model controls passed. A duplicate notification failed the new save check.
+   Evidence: Before and after cleanup the event mask was 104873984. The disabled handler stayed identical. All 648 simulated scroll combinations preserved the read order, physical sign and decision. Eleven wheel limits and both save outcomes matched. Failure restored the old value before reporting the error. Both paths sent one change callback followed by the bindings callback.
+   Evidence: Both callers already supplied the device ID. The preview target, selector and menu entry stayed intact. The pairing check retained 26 of 28 preconditions. The MX check still injects late input.
+   Revision: fe043a97b92706fa6f25b64a66f4e3486100a894 with the five Swift files below. Their combined diff with full Git object IDs has SHA-256 045874e7628965bb940531b959b5a873f539746ded74e1ac5e94aaa1cb4af563.
+   Pending check: Independent review and replay before commit.
+   Writes: Sources/AppCoordinator.swift
+   Writes: Sources/EventTapController.swift
+   Writes: Sources/SettingsStore.swift
+   Writes: scripts/settings-check/main.swift
+   Writes: scripts/side-button-check/main.swift
 
 ## Traps
 

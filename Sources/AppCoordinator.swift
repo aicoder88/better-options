@@ -37,7 +37,6 @@ final class AppCoordinator: NSObject {
     private var remapToggleItem: NSMenuItem?
     private var permissionsItem: NSMenuItem?
     private var handyItem: NSMenuItem?
-    private var volumePreviewItem: NSMenuItem?
     private var accessibilitySettingsItem: NSMenuItem?
     private var accessibilityPollingTimer: Timer?
     /// Which control on which device is holding dictation down right now. Only
@@ -371,9 +370,8 @@ final class AppCoordinator: NSObject {
     /// Fires whatever a tap-like control is bound to — a wheel tick or a key
     /// on the function row. Handy PTT toggles here instead of holding, since
     /// a tap has no separate release to end the hold on.
-    private func fireMomentaryTrigger(_ trigger: Trigger, deviceID: String? = nil) {
-        let bindingDeviceID = deviceID ?? currentDeviceID()
-        let action = settingsStore.resolved(trigger, deviceID: bindingDeviceID)
+    private func fireMomentaryTrigger(_ trigger: Trigger, deviceID: String) {
+        let action = settingsStore.resolved(trigger, deviceID: deviceID)
 
         if action.isPushToTalk {
             // A wheel tick or media key must not end a button's hold.
@@ -382,7 +380,7 @@ final class AppCoordinator: NSObject {
             }
             handy.togglePTT()
             holdingTrigger = handy.isHolding ? trigger : nil
-            holdingDeviceID = handy.isHolding ? bindingDeviceID : nil
+            holdingDeviceID = handy.isHolding ? deviceID : nil
             syncThumbButton()
             return
         }
@@ -604,7 +602,6 @@ final class AppCoordinator: NSObject {
         let volumePreviewItem = NSMenuItem(title: "Show Volume HUD", action: #selector(showVolumeHUDPreview), keyEquivalent: "")
         volumePreviewItem.target = self
         menu.addItem(volumePreviewItem)
-        self.volumePreviewItem = volumePreviewItem
 
         let settingsItem = NSMenuItem(title: "Settings...", action: #selector(openSettings), keyEquivalent: ",")
         settingsItem.target = self

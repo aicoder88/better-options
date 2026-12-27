@@ -313,6 +313,11 @@ print("Mice")
 do {
     expectEqual(Device.identifier(for: "MX Master 3"), "mx-master-3", "the mouse name matches the one in the saved file")
     expectEqual(Device.identifier(for: "MX Master 3S"), "mx-master-3s", "a newer mouse gets its own name")
+    for product in ["MX Master 3S", "MX Master 3 Mac", "mx master 3 mac"] {
+        expectEqual(KnownDevice.matching(productName: product)?.id, "mx-master-3", "\(product) uses the saved Master 3 bindings")
+    }
+    expectEqual(KnownDevice.matching(productName: "MX KEYS S MAC")?.id, "mx-keys-s", "the keyboard keeps its own bindings")
+    expect(KnownDevice.matching(productName: "MX Anywhere 3") == nil, "an unknown model stays unmatched")
 
     let registry = DeviceRegistry()
     var changes = 0
@@ -411,7 +416,11 @@ do {
     expectEqual(store.wheelSensitivity, 1, "the wheel acts on every tick")
     expect(!store.reverseWheel, "and is not reversed")
 
+    var notifications: [String] = []
+    store.onChange = { notifications.append("change") }
+    store.onBindingsChanged = { notifications.append("bindings") }
     store.wheelSensitivity = 3
+    expectEqual(notifications, ["change", "bindings"], "a successful save notifies each listener once in order")
     store.reverseWheel = true
 
     let reopened = SettingsStore(fileURL: copy)
@@ -436,15 +445,17 @@ do {
     let unwritable = blocked.appendingPathComponent("settings.json")
 
     let store = SettingsStore(fileURL: unwritable)
-    var reported = 0
-    store.onSaveFailure = { _ in reported += 1 }
+    var notifications: [String] = []
+    store.onSaveFailure = { _ in notifications.append("failure") }
+    store.onChange = { notifications.append("change") }
+    store.onBindingsChanged = { notifications.append("bindings") }
 
     expect(!store.load(), "there is nothing to load")
     // Block the directory only after loading so this still tests a write failure.
     try Data("not a folder".utf8).write(to: blocked)
     store.setAction(.toggleMute, for: .sideButton, deviceID: "mx-master-3")
 
-    expectEqual(reported, 1, "the failed write is reported once")
+    expectEqual(notifications, ["failure", "change", "bindings"], "a failed save reports once before notifying each listener")
     expectEqual(store.action(for: .sideButton, deviceID: "mx-master-3"), .previousApp, "and the change is undone rather than left only in memory")
     expect(!FileManager.default.fileExists(atPath: unwritable.path), "nothing was written")
 }

@@ -304,7 +304,7 @@ struct Settings: Hashable, Codable {
     static let currentVersion = 1
     /// One step per tick: what the wheel has always done.
     static let defaultWheelSensitivity = 1
-    static let wheelSensitivityChoices = [1, 2, 3, 4, 5]
+    static let wheelSensitivityChoices = 1...5
 
     var profiles: [String: [TriggerBinding]] = [:]
     var bindings: [TriggerBinding]
@@ -332,11 +332,7 @@ struct Settings: Hashable, Codable {
     /// A number outside the range the window offers would make the wheel either
     /// fire nothing at all or fire on a tick that never comes.
     static func clampedWheelSensitivity(_ value: Int) -> Int {
-        guard let lowest = wheelSensitivityChoices.first, let highest = wheelSensitivityChoices.last else {
-            return defaultWheelSensitivity
-        }
-
-        return min(max(value, lowest), highest)
+        min(max(value, wheelSensitivityChoices.lowerBound), wheelSensitivityChoices.upperBound)
     }
 
     static func defaults(deviceID: String) -> Settings {
@@ -610,8 +606,6 @@ final class SettingsStore {
             NSLog("Better Options could not save settings to %@: %@", fileURL.path, String(describing: error))
             settings = lastSavedSettings
             onSaveFailure?(String(describing: error))
-            onChange?()
-            return
         }
 
         onChange?()

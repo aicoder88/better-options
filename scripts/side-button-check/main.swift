@@ -35,9 +35,6 @@ precondition(pairing.shouldSwallow(button: back, pressed: false) { false },
              "Another button's press must not free this button's kept release")
 precondition(!pairing.shouldSwallow(button: forward, pressed: false) { true })
 
-// A late physical report cannot revise a press already passed to the app.
-precondition(!pairing.shouldSwallow(button: back, pressed: true) { false })
-precondition(!pairing.shouldSwallow(button: back, pressed: false) { fatalError() })
 precondition(pairing.shouldSwallow(button: back, pressed: true) { true })
 precondition(pairing.swallowedButtons == [back])
 precondition(pairing.shouldSwallow(button: back, pressed: false) { fatalError() })

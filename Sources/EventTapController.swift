@@ -76,9 +76,7 @@ final class EventTapController {
             CGEventMask(1 << CGEventType.scrollWheel.rawValue) |
             CGEventMask(1 << CGEventType.otherMouseDown.rawValue) |
             CGEventMask(1 << CGEventType.otherMouseUp.rawValue) |
-            CGEventMask(1 << Self.systemDefinedEventType) |
-            CGEventMask(1 << CGEventType.tapDisabledByTimeout.rawValue) |
-            CGEventMask(1 << CGEventType.tapDisabledByUserInput.rawValue)
+            CGEventMask(1 << Self.systemDefinedEventType)
 
         let context = UnsafeMutableRawPointer(Unmanaged.passUnretained(self).toOpaque())
         guard let tap = CGEvent.tapCreate(
@@ -162,8 +160,9 @@ final class EventTapController {
             return Unmanaged.passUnretained(event)
         }
 
-        let horizontalDelta = horizontalScrollDelta(for: event)
-        guard horizontalDelta != 0 else {
+        guard event.getIntegerValueField(.scrollWheelEventDeltaAxis2) != 0 ||
+              event.getIntegerValueField(.scrollWheelEventPointDeltaAxis2) != 0 ||
+              event.getIntegerValueField(.scrollWheelEventFixedPtDeltaAxis2) != 0 else {
             return Unmanaged.passUnretained(event)
         }
 
@@ -176,25 +175,6 @@ final class EventTapController {
         }
 
         return nil
-    }
-
-    private func horizontalScrollDelta(for event: CGEvent) -> Int64 {
-        let delta = event.getIntegerValueField(.scrollWheelEventDeltaAxis2)
-        if delta != 0 {
-            return delta
-        }
-
-        let pointDelta = event.getIntegerValueField(.scrollWheelEventPointDeltaAxis2)
-        if pointDelta != 0 {
-            return pointDelta
-        }
-
-        let fixedPointDelta = event.getIntegerValueField(.scrollWheelEventFixedPtDeltaAxis2)
-        if fixedPointDelta != 0 {
-            return fixedPointDelta
-        }
-
-        return 0
     }
 
     private func handlePotentialPTTMouseEvent(_ event: CGEvent, pressed: Bool) -> Unmanaged<CGEvent>? {
