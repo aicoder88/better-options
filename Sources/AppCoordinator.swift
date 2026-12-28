@@ -96,7 +96,7 @@ final class AppCoordinator: NSObject {
         wireCallbacks()
         observeSystemEvents()
 
-        // What the file says, not what this line was born with.
+        // Use the store's current value before input starts, even if it's the default.
         remappingEnabled = settingsStore.isEnabled
         eventTapController.isEnabled = remappingEnabled
 
@@ -417,7 +417,6 @@ final class AppCoordinator: NSObject {
         wheelCoalescer.reset()
     }
 
-    /// Which saved binding a way of the wheel reads, with the swap applied.
     private func wheelTrigger(for direction: WheelCoalescer.Direction) -> Trigger {
         let swapped = settingsStore.reverseWheel
 
@@ -451,11 +450,8 @@ final class AppCoordinator: NSObject {
         for _ in 0..<steps { systemActionSender.perform(action) }
     }
 
-    /// The settings file could not be written.
-    ///
-    /// The store has already put memory back to what is on disk, so the menu is
-    /// rebuilt to match it and the person is told once, plainly, that the change
-    /// did not stick.
+    /// The store has already rolled back the edit, even if it could not read
+    /// the file. Refresh the menu from the store and show the warning only once.
     private func reportSettingsSaveFailure(_ message: String) {
         if remappingEnabled != settingsStore.isEnabled {
             remappingEnabled = settingsStore.isEnabled
@@ -520,8 +516,6 @@ final class AppCoordinator: NSObject {
         }
     }
 
-    /// The menu bar icon: a keyboard with a mouse beside it, overlapping.
-    ///
     /// Both symbols are drawn into one image, which is what 0.2 did and why it
     /// reached for the drawing calls at all. The picture is the point — this
     /// app remaps a keyboard and a mouse, and the icon says so at a glance.
@@ -730,8 +724,6 @@ final class AppCoordinator: NSObject {
         handyItem?.title = handyMenuTitle()
     }
 
-    /// One line saying whether the side button can dictate right now, and if
-    /// not, what is in the way.
     private func handyMenuTitle() -> String {
         if handy.isRestarting { return "Handy: restarting" }
         return handy.isRunning ? "Handy: ready" : "Handy: not running"

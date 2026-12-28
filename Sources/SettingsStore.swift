@@ -414,8 +414,8 @@ final class SettingsStore {
 
     private(set) var settings: Settings
 
-    /// The last copy known to be on disk. A write that fails puts this back, so
-    /// the app never behaves one way while the file says another.
+    /// Restored when an edit fails to save. This starts with the defaults and
+    /// updates only after a successful load or save.
     private var lastSavedSettings: Settings
 
     private enum SavePolicy {
@@ -425,7 +425,7 @@ final class SettingsStore {
     // Until a successful load or first save, we own no file to replace.
     private var savePolicy = SavePolicy.createOnly
 
-    /// Fires after any change that has been written to disk.
+    /// Called after an edit is saved or rolled back, before onBindingsChanged.
     var onChange: (() -> Void)?
     var onBindingsChanged: (() -> Void)?
 

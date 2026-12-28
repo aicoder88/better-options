@@ -1,8 +1,6 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// One mouse the settings window can edit.
-///
 /// A mouse that is unplugged still shows up when the settings file holds
 /// bindings for it, so unplugging the mouse never hides the bindings you saved
 /// for it.
@@ -17,12 +15,9 @@ struct DeviceChoice: Hashable, Identifiable {
     }
 }
 
-/// What the settings window is showing: which mouse is being edited, and what
-/// each of its controls does.
-///
-/// Every change goes straight through `SettingsStore`, which writes the file.
-/// There is no OK or Apply button and nothing waits in memory to be saved, so
-/// quitting right after a change keeps the change.
+/// There is no Apply button. The store tries to save binding and wheel edits
+/// immediately so a successful edit survives quitting. If the write fails,
+/// the controls reload the values the store restored.
 @MainActor
 final class SettingsViewModel: ObservableObject {
     @Published private(set) var devices: [DeviceChoice] = []
@@ -33,7 +28,6 @@ final class SettingsViewModel: ObservableObject {
     /// mouse, the function row on the keyboard.
     @Published private(set) var triggers: [Trigger] = Trigger.selectable
 
-    /// Whether the selected device has a thumb wheel to set up.
     @Published private(set) var showsWheelOptions = true
     @Published private(set) var wheelSensitivity = Settings.defaultWheelSensitivity
     @Published private(set) var reverseWheel = false
@@ -71,7 +65,7 @@ final class SettingsViewModel: ObservableObject {
         refresh()
     }
 
-    /// Rereads the mouse list and the saved bindings.
+    /// Refreshes the device list and bindings from the registry and store.
     ///
     /// Runs when the window opens or a device connects or disconnects,
     /// so a mouse plugged in or unplugged in front of the window shows up
@@ -104,7 +98,7 @@ final class SettingsViewModel: ObservableObject {
         devices.first(where: { $0.id == selectedDeviceID })?.name ?? selectedDeviceID
     }
 
-    /// A two-way link between the wheel sensitivity picker and the saved file.
+    /// Shows the current wheel sensitivity and sends edits to the store.
     var wheelSensitivitySelection: Binding<Int> {
         Binding(
             get: { [weak self] in self?.wheelSensitivity ?? Settings.defaultWheelSensitivity },
@@ -114,7 +108,7 @@ final class SettingsViewModel: ObservableObject {
         )
     }
 
-    /// A two-way link between the reverse-wheel switch and the saved file.
+    /// Shows the current wheel direction setting and sends edits to the store.
     var reverseWheelSelection: Binding<Bool> {
         Binding(
             get: { [weak self] in self?.reverseWheel ?? false },
@@ -143,7 +137,7 @@ final class SettingsViewModel: ObservableObject {
         )
     }
 
-    /// A two-way link between one action picker and the saved file.
+    /// Shows the current action and sends edits to the store for this profile.
     func actionSelection(for trigger: Trigger) -> Binding<Action> {
         Binding(
             get: { [weak self] in self?.actionsByTrigger[trigger] ?? .passThrough },
@@ -172,8 +166,7 @@ final class SettingsViewModel: ObservableObject {
         store.setAction(action, for: trigger, deviceID: selectedDeviceID, app: profile)
     }
 
-    /// Puts every control back to what a fresh install would do: the wheel on
-    /// volume, the side button on switching apps, the thumb button on Handy.
+    /// Resets the selected device globally or clears its overrides for one app.
     func resetToDefaults() {
         if profile.isEmpty { store.resetToDefaults(deviceID: selectedDeviceID) }
         else { store.clearOverrides(app: profile, deviceID: selectedDeviceID) }
@@ -243,8 +236,6 @@ final class SettingsViewModel: ObservableObject {
     }
 }
 
-/// The settings window: one row per control on the mouse, each pointing at
-/// whatever it should do.
 struct SettingsView: View {
     @ObservedObject var viewModel: SettingsViewModel
     @ObservedObject var hardware: MXHardware
