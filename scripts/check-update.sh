@@ -1,25 +1,201 @@
 #!/bin/sh
-# Exercise the exact transaction with two temporary files. No system
-# service, installed application or administrator privileges are used.
 set -eu
 cd "$(dirname "$0")/.."
-# Only exercise the installer routing. No privileged command or updater runs.
-for scenario in unloaded missing-agent orphan-agent ready fresh; do
-    result=$(
-        export APP_DST="$PWD/dist/BetterOptions.app" PLIST_PATH="$PWD/AppBundle/Info.plist" scenario
-        if [ "$scenario" = missing-agent ] || [ "$scenario" = fresh ]; then PLIST_PATH="$PWD/.build/missing-agent"; fi
-        if [ "$scenario" = orphan-agent ] || [ "$scenario" = fresh ]; then APP_DST="$PWD/.build/missing-app"; fi
-        {
-            echo 'launchctl() { test "$scenario" = ready; }'
-            sed -n '/^# Installation routing/,/^echo "Installing/p' scripts/install.sh |
-                sed 's/^ *exec .*update-local.sh.*/echo updater; exit 0/'
-        } | /bin/sh
-    ) || result=refused
-    case "$scenario/$result" in
-        ready/updater|fresh/Installing*|unloaded/refused|missing-agent/refused|orphan-agent/refused) ;;
-        *) echo "Unsafe installer route for $scenario"; exit 1 ;;
-    esac
-done
+
+# Treat installation and staging as data. Never pipe installer text to a shell.
+# This checks required operations and their order, not actual login-user access.
+/usr/bin/python3 -I -S -B <<'PY'
+from pathlib import Path
+from xml.etree import ElementTree as ET
+import re
+
+def check(section, actual, expected):
+    if actual != expected:
+        raise SystemExit("Unexpected " + section + " in Better Options installation")
+
+def properties(xml):
+    # Both files are flat property lists. Validate the tree before converting
+    # to a dictionary so extra nodes and duplicate keys cannot disappear.
+    root = ET.fromstring(xml)
+    check("property list", (root.tag, root.attrib, [n.tag for n in root]),
+          ("plist", {"version": "1.0"}, ["dict"]))
+    entries = root[0]
+    if entries.attrib or len(entries) % 2:
+        raise SystemExit("Invalid property dictionary")
+    if any((s or "").strip() for s in (root.text, entries.text, entries.tail)):
+        raise SystemExit("Unexpected property list text")
+    values = {}
+    for node in entries:
+        if len(node) or node.attrib or (node.tail or "").strip():
+            raise SystemExit("Invalid property element")
+    for key, value in zip(entries[::2], entries[1::2]):
+        if key.tag != "key" or not key.text or key.text in values:
+            raise SystemExit("Missing or duplicate property key")
+        if value.tag == "string":
+            values[key.text] = value.text or ""
+        elif value.tag in ("true", "false") and not value.text:
+            values[key.text] = value.tag == "true"
+        else:
+            raise SystemExit("Invalid property type")
+    return values
+
+def commands(text):
+    # Ignore plain messages only at known statement boundaries. A message
+    # after || becomes part of the guard, even across blank lines or comments.
+    log_after = {"fi", 'sudo cp -R "$APP_SRC" "$APP_DST"', 'mkdir -p "$archive"',
+                 'sudo launchctl load "$PLIST_PATH"'}
+    result = []
+    for line in text.split("\n"):
+        line = line.strip(" \t")
+        if not line or line.startswith("#"):
+            continue
+        if re.fullmatch(r'echo "[A-Za-z0-9 ._:/-]+"(?: >&2)?', line):
+            if result and (result[-1] in log_after or result[-1].endswith("; then")):
+                continue
+        result.append(line)
+    return result
+
+bundle = properties(Path("AppBundle/Info.plist").read_bytes())
+check("bundle executable", bundle.get("CFBundleExecutable"), "BetterOptions")
+label = bundle["CFBundleIdentifier"]
+install = Path("scripts/install.sh").read_bytes().decode('utf-8')
+update = Path("scripts/update-local.sh").read_bytes().decode('utf-8')
+# Require the here-document on the write command itself.
+writer = """sudo tee "$PLIST_PATH" > /dev/null << 'PLIST'"""
+before, marker, tail = install.partition("\n" + writer + "\n")
+xml, end, after = tail.partition("\nPLIST\n")
+if not marker or not end:
+    raise SystemExit("Missing launch agent document")
+
+# An incomplete or stopped install must refuse. A loaded pair must use the
+# updater. Only two absent paths may reach the copy and registration steps.
+check("routing and copy", commands(before), commands("""
+set -eu
+ROOT_DIR="$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)"
+APP_SRC="$ROOT_DIR/dist/BetterOptions.app"
+APP_DST="/Applications/BetterOptions.app"
+PLIST_PATH="/Library/LaunchAgents/@LABEL@.plist"
+if [ ! -d "$APP_SRC" ]; then
+    exit 1
+fi
+if [ -e "$APP_DST" ] || [ -L "$APP_DST" ] || [ -e "$PLIST_PATH" ] || [ -L "$PLIST_PATH" ]; then
+    if [ ! -d "$APP_DST" ] || [ ! -f "$PLIST_PATH" ] ||
+        ! launchctl print "gui/$(id -u)/@LABEL@" >/dev/null 2>&1; then
+        exit 1
+    fi
+    exec /bin/sh "$ROOT_DIR/scripts/update-local.sh"
+fi
+sudo cp -R "$APP_SRC" "$APP_DST"
+""".replace("@LABEL@", label)))
+check("launch agent", properties(xml.encode()), {
+    "Label": label, "Program": "/Applications/BetterOptions.app/Contents/MacOS/BetterOptions",
+    "RunAtLoad": True, "KeepAlive": False, "LimitLoadToSessionType": "Aqua"
+})
+check("registration", commands(after), ['sudo launchctl load "$PLIST_PATH"'])
+
+# Traverse the update path in order. Account for every operation up to the
+# swap so an early return or a source reassignment cannot hide between checks.
+lines = commands(update)
+swap = "swap_bundles() {"
+check("swap declaration", lines.count(swap), 1)
+pending = lines[:lines.index(swap)]
+
+def phase(name, expected):
+    required = commands(expected)
+    check(name, pending[:len(required)], required)
+    del pending[:len(required)]
+
+def field(name, pattern):
+    match = re.fullmatch(pattern, pending.pop(0)) if pending else None
+    if not match:
+        raise SystemExit("Unexpected " + name)
+    return match
+
+phase("update paths", """
+set -eu
+cd "$(dirname "$0")/.."
+app=/Applications/BetterOptions.app
+sourceBundle="$PWD/dist/BetterOptions.app"
+label=@LABEL@
+domain="gui/$(id -u)"
+service="$domain/$label"
+plist="/Library/LaunchAgents/$label.plist"
+""".replace("@LABEL@", label))
+field("archive", r'archive="\$HOME/[.a-zA-Z0-9_-]+/BetterOptions"')
+archive = field("archive guard", r'if \[ -d "(\$HOME/\.claude/archive-[0-9]{4}-[0-9]{2})" \]; then')
+phase("archive override", f'archive="{archive.group(1)}"\nfi')
+field("backup path", r'backup="\$archive/BetterOptions-\$\(date \+[%a-zA-Z0-9-]+\)\.app"')
+
+# The empty first argument must keep the original signature requirement.
+# Only explicit migration may select another source and signing identity.
+phase("default update", r"""
+codesign --verify --deep --strict "$app"
+case "${1:-}" in
+    "")
+        requirement="$(codesign -dr - "$app" 2>&1 | sed -n 's/^designated => //p')"
+        test -n "$requirement"
+        ;;
+""")
+phase("development update", r"""
+    --apple-development)
+        sourceBundle="$PWD/dist/AppleDevelopment/BetterOptions.app"
+        identity="${BETTER_OPTIONS_SIGNING_IDENTITY:-}"
+        test "${#identity}" -eq 40
+        case "$identity" in *[!A-Fa-f0-9]*) exit 2 ;; esac
+        security find-identity -v -p codesigning | awk -v id="$identity" '
+            $2 == id && /"Apple Development:/ { found = 1 }
+            END { exit !found }
+        '
+        requirement="anchor apple generic and identifier \"$label.apple\" and certificate leaf = H\"$identity\""
+        ;;
+""")
+field("unknown argument refusal", r'\*\) echo "Usage: \$0 \[--apple-development\]" >&2; exit 2 ;;')
+phase("source signature", """
+esac
+codesign --verify --deep --strict "$sourceBundle"
+if ! codesign --verify -R="$requirement" "$sourceBundle"; then
+    exit 1
+fi
+""")
+phase("installed service", """
+test "$(plutil -extract Program raw "$plist")" = "$app/Contents/MacOS/BetterOptions"
+test "$(plutil -extract Label raw "$plist")" = "$label"
+launchctl print "$service" | grep -Fq "program = $app/Contents/MacOS/BetterOptions"
+if [ "${1:-}" = --apple-development ]; then
+    test "$(plutil -extract CFBundleIdentifier raw "$sourceBundle/Contents/Info.plist")" = "$label.apple"
+    sh scripts/check-startup.sh "$sourceBundle"
+fi
+""")
+phase("backup verification", """
+test ! -e "$backup"
+sudo -n true 2>/dev/null || sudo -v
+mkdir -p "$archive"
+ditto "$app" "$backup"
+codesign --verify --strict "$backup"
+cmp "$app/Contents/MacOS/BetterOptions" "$backup/Contents/MacOS/BetterOptions"
+""")
+field("backup record",
+      r'''printf '[ A-Za-z0-9.%\\-]+' "\$\(date \+%F\)" "\$app" "\$backup" >> "\$archive/ARCHIVE-LOG\.md"''')
+phase("update staging", """
+echo "Backup $backup"
+stageRoot="$(sudo -n /usr/bin/mktemp -d /Applications/.BetterOptions.XXXXXXXX)"
+stage="$stageRoot/BetterOptions.app"
+sudo -n /usr/bin/ditto "$sourceBundle" "$stage"
+sudo -n /usr/sbin/chown -RP root:admin "$stage"
+sudo -n /usr/bin/find "$stage" -type d -exec /bin/chmod 755 {} +
+sudo -n /usr/bin/find "$stage" -type f -exec /bin/chmod 644 {} +
+sudo -n /bin/chmod 755 "$stage/Contents/MacOS/BetterOptions"
+sudo -n /bin/chmod 755 "$stageRoot"
+codesign --verify --deep --strict -R="$requirement" "$stage"
+cmp "$sourceBundle/Contents/MacOS/BetterOptions" "$stage/Contents/MacOS/BetterOptions"
+echo "Rollback location $stage"
+""")
+check("pre-swap operations", pending, [])
+print("Installation routing, launch agent and update staging passed")
+PY
+if [ "${1:-}" = --contract-only ]; then exit 0; fi
+
+# Exercise rollback with two temporary files and fake service commands.
 app="$(mktemp)"
 stage="$(mktemp)"
 trap 'rm -f "$app" "$stage"' EXIT

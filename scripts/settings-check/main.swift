@@ -7,67 +7,6 @@
 
 import Foundation
 
-/// The exact text the 0.2 build left in
-/// `~/Library/Application Support/BetterOptions/settings.json` on 2026-03-25.
-/// Kept here so the check still runs on a Mac that does not have that file.
-/// `wisprPTT` names a dictation app this build no longer talks to, and it has to
-/// survive a read and write untouched.
-let recoveredSettingsJSON = """
-{
-  "bindings" : [
-    {
-      "action" : "volumeUp",
-      "deviceID" : "mx-master-3",
-      "trigger" : {
-        "thumbWheelLeft" : {
-
-        }
-      }
-    },
-    {
-      "action" : "volumeDown",
-      "deviceID" : "mx-master-3",
-      "trigger" : {
-        "thumbWheelRight" : {
-
-        }
-      }
-    },
-    {
-      "action" : "wisprPTT",
-      "deviceID" : "mx-master-3",
-      "trigger" : {
-        "sideButton" : {
-
-        }
-      }
-    }
-  ],
-  "enabled" : true,
-  "version" : 1
-}
-"""
-
-var failures: [String] = []
-
-func expect(_ passed: Bool, _ what: String) {
-    if passed {
-        print("  ok   \(what)")
-    } else {
-        print("  FAIL \(what)")
-        failures.append(what)
-    }
-}
-
-func expectEqual<T: Equatable>(_ actual: T, _ wanted: T, _ what: String) {
-    if actual == wanted {
-        print("  ok   \(what)")
-    } else {
-        print("  FAIL \(what) — got \(actual), wanted \(wanted)")
-        failures.append(what)
-    }
-}
-
 let temporaryRoot = ProcessInfo.processInfo.environment["TMPDIR"].map { URL(fileURLWithPath: $0, isDirectory: true) }
     ?? FileManager.default.temporaryDirectory
 let scratch = temporaryRoot
@@ -514,12 +453,4 @@ do {
     expectEqual(batches.first?.direction ?? .right, .left, "only the completed flick fires")
 }
 
-if failures.isEmpty {
-    print("\nAll checks passed.")
-} else {
-    print("\n\(failures.count) check(s) failed:")
-    for failure in failures {
-        print("  - \(failure)")
-    }
-    exit(1)
-}
+finishSettingsChecks()

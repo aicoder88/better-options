@@ -10,63 +10,6 @@
 import AppKit
 import SwiftUI
 
-var failures: [String] = []
-
-func expect(_ passed: Bool, _ what: String) {
-    if passed {
-        print("  ok   \(what)")
-    } else {
-        print("  FAIL \(what)")
-        failures.append(what)
-    }
-}
-
-func expectEqual<T: Equatable>(_ actual: T, _ wanted: T, _ what: String) {
-    if actual == wanted {
-        print("  ok   \(what)")
-    } else {
-        print("  FAIL \(what) — got \(actual), wanted \(wanted)")
-        failures.append(what)
-    }
-}
-
-/// The file the 0.2 build left behind, copied so the real one is never written.
-let recoveredSettingsJSON = """
-{
-  "bindings" : [
-    {
-      "action" : "volumeUp",
-      "deviceID" : "mx-master-3",
-      "trigger" : {
-        "thumbWheelLeft" : {
-
-        }
-      }
-    },
-    {
-      "action" : "volumeDown",
-      "deviceID" : "mx-master-3",
-      "trigger" : {
-        "thumbWheelRight" : {
-
-        }
-      }
-    },
-    {
-      "action" : "wisprPTT",
-      "deviceID" : "mx-master-3",
-      "trigger" : {
-        "sideButton" : {
-
-        }
-      }
-    }
-  ],
-  "enabled" : true,
-  "version" : 1
-}
-"""
-
 @MainActor
 func runChecks() throws {
     let application = NSApplication.shared
@@ -252,12 +195,4 @@ func runChecks() throws {
 
 try MainActor.assumeIsolated { try runChecks() }
 
-if failures.isEmpty {
-    print("\nAll checks passed.")
-} else {
-    print("\n\(failures.count) check(s) failed:")
-    for failure in failures {
-        print("  - \(failure)")
-    }
-    exit(1)
-}
+finishSettingsChecks()
