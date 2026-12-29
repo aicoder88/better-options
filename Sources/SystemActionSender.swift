@@ -48,9 +48,9 @@ final class SystemActionSender {
         case .passThrough:
             return nil
         case .volumeUp:
-            return mediaKeySender.sendVolumeUp()
+            return mediaKeySender.changeVolume(steps: 1)
         case .volumeDown:
-            return mediaKeySender.sendVolumeDown()
+            return mediaKeySender.changeVolume(steps: -1)
         case .toggleMute:
             mediaKeySender.sendMediaKey(KeyCode.mute)
         case .brightnessUp:

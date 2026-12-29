@@ -1,98 +1,108 @@
 import AudioToolbox
 import AppKit
 
-final class MediaKeySender {
-    private let volumeStep: Float32 = 0.0625
+// Test doubles implement every I/O operation. The decision to send a fallback
+// key lives here so a missing display value cannot trigger another write.
+protocol VolumeOutput {
+    func defaultOutputDeviceID() -> AudioObjectID?
+    func hasVolume(for id: AudioObjectID, channel: UInt32) -> Bool
+    func readVolume(for id: AudioObjectID, channel: UInt32) -> Float?
+    func writeVolume(_ value: Float, for id: AudioObjectID, channel: UInt32) -> Bool
+    func clearMuteIfNeeded(for id: AudioObjectID)
+    func sendMediaKey(_ keyCode: Int)
+}
 
-    private enum KeyCode {
-        static let soundUp = 0
-        static let soundDown = 1
-    }
-
-    func sendVolumeUp() -> Float? { changeVolume(steps: 1) }
-    func sendVolumeDown() -> Float? { changeVolume(steps: -1) }
-
+extension VolumeOutput {
     func changeVolume(steps: Int) -> Float? {
-        if let volume = adjustSystemVolume(by: volumeStep * Float(steps)) { return volume }
-        for _ in 0..<abs(steps) { sendMediaKey(steps > 0 ? KeyCode.soundUp : KeyCode.soundDown) }
-        return currentSystemVolume()
-    }
+        guard let id = defaultOutputDeviceID() else { return fallback(steps: steps, original: nil, channels: []) }
 
-    func currentVolume() -> Float? {
-        currentSystemVolume()
-    }
-
-    private func adjustSystemVolume(by delta: Float32) -> Float? {
-        guard let outputDeviceID = defaultOutputDeviceID() else {
-            return nil
-        }
-
-        let channels = volumeChannels(for: outputDeviceID)
-        guard !channels.isEmpty else {
-            return nil
-        }
-
-        // Read current volume from the first channel
-        var address = AudioObjectPropertyAddress(
-            mSelector: kAudioDevicePropertyVolumeScalar,
-            mScope: kAudioDevicePropertyScopeOutput,
-            mElement: channels[0]
-        )
-        var volume = Float32(0)
-        var dataSize = UInt32(MemoryLayout<Float32>.size)
-        let getStatus = AudioObjectGetPropertyData(
-            outputDeviceID, &address, 0, nil, &dataSize, &volume
-        )
-        guard getStatus == noErr else {
-            return nil
-        }
-
-        var nextVolume = min(max(volume + delta, 0), 1)
-
-        // Set volume on all channels
-        var allOK = true
+        // Collect the original levels before any write can affect another channel.
+        let delta = Float(steps) / 16
+        var targets: [(channel: UInt32, level: Float)] = []
+        let channels = volumeChannels(for: id)
         for channel in channels {
-            address.mElement = channel
-            let setStatus = AudioObjectSetPropertyData(
-                outputDeviceID, &address, 0, nil, dataSize, &nextVolume
-            )
-            if setStatus != noErr { allOK = false }
+            guard let level = readVolume(for: id, channel: channel) else {
+                return fallback(steps: steps, original: id, channels: channels)
+            }
+            targets.append((channel, min(max(level + delta, 0), 1)))
         }
 
-        guard allOK else {
-            return nil
-        }
-
-        if nextVolume > 0 {
-            clearMuteIfNeeded(for: outputDeviceID)
-        }
-
-        return nextVolume
-    }
-
-    private func volumeChannels(for deviceID: AudioObjectID) -> [UInt32] {
-        // Try master channel (element 0) first
-        var address = AudioObjectPropertyAddress(
-            mSelector: kAudioDevicePropertyVolumeScalar,
-            mScope: kAudioDevicePropertyScopeOutput,
-            mElement: kAudioObjectPropertyElementMain
-        )
-        if AudioObjectHasProperty(deviceID, &address) {
-            return [kAudioObjectPropertyElementMain]
-        }
-
-        // Fall back to per-channel (elements 1, 2 for stereo)
-        var result: [UInt32] = []
-        for ch: UInt32 in 1...2 {
-            address.mElement = ch
-            if AudioObjectHasProperty(deviceID, &address) {
-                result.append(ch)
+        var applied = 0
+        for target in targets {
+            if writeVolume(target.level, for: id, channel: target.channel) {
+                applied += 1
             }
         }
-        return result
+        guard applied > 0 else { return fallback(steps: steps, original: id, channels: channels) }
+        guard applied == targets.count else {
+            // The refused channel may still be louder. Never repeat a partial adjustment.
+            return peakVolume(for: id, channels: channels)
+        }
+        let volume = targets.reduce(Float(0)) { max($0, $1.level) }
+        if volume > 0 { clearMuteIfNeeded(for: id) }
+        return volume
     }
 
-    private func defaultOutputDeviceID() -> AudioObjectID? {
+    private func fallback(steps: Int, original: AudioObjectID?, channels: [UInt32]) -> Float? {
+        // Media keys follow the current default. Stop if the destination changes.
+        let soundUp = 0, soundDown = 1
+        for _ in 0..<steps.magnitude {
+            guard defaultOutputDeviceID() == original else { return nil }
+            sendMediaKey(steps > 0 ? soundUp : soundDown)
+        }
+        guard let original, defaultOutputDeviceID() == original else { return nil }
+        return peakVolume(for: original, channels: channels)
+    }
+
+    func currentSystemVolume() -> Float? {
+        guard let id = defaultOutputDeviceID() else { return nil }
+        return peakVolume(for: id, channels: volumeChannels(for: id))
+    }
+
+    private func peakVolume(for id: AudioObjectID, channels: [UInt32]) -> Float? {
+        let levels = channels.compactMap { readVolume(for: id, channel: $0) }
+        guard levels.count == channels.count else { return nil }
+        return levels.max()
+    }
+
+    private func volumeChannels(for id: AudioObjectID) -> [UInt32] {
+        let master = kAudioObjectPropertyElementMain
+        if hasVolume(for: id, channel: master) { return [master] }
+        return [1, 2].filter { hasVolume(for: id, channel: $0) }
+    }
+}
+
+final class MediaKeySender: VolumeOutput {
+    private func volumeAddress(_ channel: UInt32) -> AudioObjectPropertyAddress {
+        AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyVolumeScalar,
+            mScope: kAudioDevicePropertyScopeOutput,
+            mElement: channel
+        )
+    }
+
+    func hasVolume(for id: AudioObjectID, channel: UInt32) -> Bool {
+        var address = volumeAddress(channel)
+        return AudioObjectHasProperty(id, &address)
+    }
+
+    func readVolume(for id: AudioObjectID, channel: UInt32) -> Float? {
+        var address = volumeAddress(channel)
+        var volume: Float32 = 0
+        var size = UInt32(MemoryLayout<Float32>.size)
+        let status = AudioObjectGetPropertyData(id, &address, 0, nil, &size, &volume)
+        guard status == noErr, size == MemoryLayout<Float32>.size, volume.isFinite else { return nil }
+        return volume
+    }
+
+    func writeVolume(_ value: Float, for id: AudioObjectID, channel: UInt32) -> Bool {
+        var address = volumeAddress(channel)
+        var volume = value
+        let size = UInt32(MemoryLayout<Float32>.size)
+        return AudioObjectSetPropertyData(id, &address, 0, nil, size, &volume) == noErr
+    }
+
+    func defaultOutputDeviceID() -> AudioObjectID? {
         var address = AudioObjectPropertyAddress(
             mSelector: kAudioHardwarePropertyDefaultOutputDevice,
             mScope: kAudioObjectPropertyScopeGlobal,
@@ -117,7 +127,7 @@ final class MediaKeySender {
         return deviceID
     }
 
-    private func clearMuteIfNeeded(for outputDeviceID: AudioObjectID) {
+    func clearMuteIfNeeded(for outputDeviceID: AudioObjectID) {
         var muteAddress = AudioObjectPropertyAddress(
             mSelector: kAudioDevicePropertyMute,
             mScope: kAudioDevicePropertyScopeOutput,
@@ -138,39 +148,6 @@ final class MediaKeySender {
             dataSize,
             &unmuted
         )
-    }
-
-    private func currentSystemVolume() -> Float? {
-        guard let outputDeviceID = defaultOutputDeviceID() else {
-            return nil
-        }
-
-        let channels = volumeChannels(for: outputDeviceID)
-        guard let channel = channels.first else {
-            return nil
-        }
-
-        var address = AudioObjectPropertyAddress(
-            mSelector: kAudioDevicePropertyVolumeScalar,
-            mScope: kAudioDevicePropertyScopeOutput,
-            mElement: channel
-        )
-        var volume = Float32(0)
-        var dataSize = UInt32(MemoryLayout<Float32>.size)
-        let status = AudioObjectGetPropertyData(
-            outputDeviceID,
-            &address,
-            0,
-            nil,
-            &dataSize,
-            &volume
-        )
-
-        guard status == noErr else {
-            return nil
-        }
-
-        return volume
     }
 
     /// Posts a system-defined media key press+release, the same way the real

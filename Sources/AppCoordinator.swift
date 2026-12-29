@@ -838,7 +838,7 @@ final class AppCoordinator: NSObject {
 
     @objc
     private func showVolumeHUDPreview() {
-        volumeHUDController.show(volume: mediaKeySender.currentVolume() ?? 0.5)
+        volumeHUDController.show(volume: mediaKeySender.currentSystemVolume() ?? 0.5)
     }
 
     @objc
