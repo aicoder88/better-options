@@ -28,6 +28,7 @@ final class HIDDeviceMonitor {
 
     var onStateChange: Callback?
     var onThumbWheelEvent: ThumbWheelCallback?
+    var onLastMouseInterfaceRemoved: ((String) -> Void)?
     var onConsumerKeyEvent: ConsumerKeyCallback?
 
     init() {
@@ -146,15 +147,24 @@ final class HIDDeviceMonitor {
 
     private func remove(_ device: IOHIDDevice) {
         let key = OpaquePointer(Unmanaged.passUnretained(device).toOpaque())
-        let removed = lock.withLock {
-            trackedDevices.removeValue(forKey: key)
+        let removal = lock.withLock { () -> (DeviceInfo, Bool)? in
+            guard let removed = trackedDevices.removeValue(forKey: key) else { return nil }
+            let lastMouseInterface = removed.known.type == .mouse
+                && !trackedDevices.values.contains { $0.id == removed.id }
+            return (removed, lastMouseInterface)
         }
+        guard let (removed, lastMouseInterface) = removal else { return }
 
-        if let removed {
-            disconnect(removed.owner)
+        // Queue behind earlier ticks and before disconnect can reenter with a new mouse.
+        if lastMouseInterface {
+            let deviceID = removed.id
             DispatchQueue.main.async { [weak self] in
-                self?.onStateChange?()
+                self?.onLastMouseInterfaceRemoved?(deviceID)
             }
+        }
+        disconnect(removed.owner)
+        DispatchQueue.main.async { [weak self] in
+            self?.onStateChange?()
         }
     }
 

@@ -101,6 +101,19 @@ final class WheelCoalescer {
         onBatch?(Batch(direction: direction, deviceID: deviceID, steps: steps))
     }
 
+    /// Keep whole steps for the scheduled flush. A new connection starts with no partial step.
+    func discardRemainder(for modelID: String) {
+        guard (deviceID ?? carriedDeviceID) == modelID else { return }
+        let total = carried + ticks
+        let completeTicks = total - total % max(1, sensitivity)
+        guard ticks > 0, completeTicks > 0 else {
+            reset()
+            return
+        }
+        ticks = completeTicks
+        carried = 0
+    }
+
     /// Forgets everything waiting without acting on it.
     func reset() {
         direction = nil

@@ -248,6 +248,10 @@ final class AppCoordinator: NSObject {
             self.handleWheelTick(direction: delta > 0 ? .right : .left, deviceID: deviceID)
         }
 
+        deviceMonitor.onLastMouseInterfaceRemoved = { [weak self] deviceID in
+            self?.wheelCoalescer.discardRemainder(for: deviceID)
+        }
+
         wheelCoalescer.scheduleFlush = { [weak self] in
             guard let self, self.wheelDeadline == nil else { return }
             let work = DispatchWorkItem { [weak self] in
