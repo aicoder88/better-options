@@ -262,10 +262,10 @@ do {
     var changes = 0
     registry.onChange = { changes += 1 }
 
-    expect(registry.displayName == nil, "no mouse connected yet")
+    expect(registry.connected.isEmpty, "no devices are connected yet")
     let device = registry.register(name: "MX Master 3")
     expectEqual(device.id, "mx-master-3", "connecting gives the saved name")
-    expectEqual(registry.displayName ?? "", "MX Master 3", "the menu name reads plainly")
+    expectEqual(registry.connected.map(\.name), ["MX Master 3"], "the connected mouse keeps its name")
     expectEqual(registry.activeDevice?.id ?? "", "mx-master-3", "it is the active mouse")
 
     registry.register(name: "MX Master 3")
@@ -273,7 +273,7 @@ do {
     expectEqual(changes, 1, "and is not announced twice")
 
     registry.register(name: "MX Anywhere 3")
-    expectEqual(registry.displayName ?? "", "MX Master 3, MX Anywhere 3", "two mice list in the order they connected")
+    expectEqual(registry.connected.map(\.name), ["MX Master 3", "MX Anywhere 3"], "two mice list in the order they connected")
 
     registry.remove(id: "mx-master-3")
     expectEqual(registry.activeDevice?.id ?? "", "mx-anywhere-3", "unplugging one leaves the other")

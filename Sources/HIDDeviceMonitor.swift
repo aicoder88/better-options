@@ -40,12 +40,6 @@ final class HIDDeviceMonitor {
         }
     }
 
-    var activeDeviceName: String? {
-        lock.withLock {
-            trackedDevices.values.first?.productName
-        }
-    }
-
     /// Every device plugged in right now that this app knows how to remap,
     /// named by model rather than by the Mac's longer product name.
     ///
@@ -61,17 +55,6 @@ final class HIDDeviceMonitor {
         // One physical device shows up several times, once per interface it
         // exposes.
         return KnownDevice.all.filter(devices.contains)
-    }
-
-    /// The model of the mouse in use, e.g. `MX Master 3`.
-    var activeDeviceModel: String? {
-        connectedKnownDevices.first(where: { $0.type == .mouse })?.model
-    }
-
-    /// The names to show in the menu, e.g. `MX Master 3, MX Keys S`.
-    var activeDeviceDisplayName: String? {
-        let models = connectedKnownDevices.map(\.model)
-        return models.isEmpty ? nil : models.joined(separator: ", ")
     }
 
     var hasInputMonitoring: Bool {
@@ -140,13 +123,7 @@ final class HIDDeviceMonitor {
             return
         }
 
-        let info = DeviceInfo(
-            productName: productName,
-            known: known,
-            id: known.id,
-            vendorID: propertyInt(kIOHIDVendorIDKey, device: device),
-            productID: propertyInt(kIOHIDProductIDKey, device: device)
-        )
+        let info = DeviceInfo(known: known, id: known.id)
 
         let key = OpaquePointer(Unmanaged.passUnretained(device).toOpaque())
         let wasInserted: Bool = lock.withLock {
@@ -262,18 +239,6 @@ final class HIDDeviceMonitor {
         return value as? String
     }
 
-    private func propertyInt(_ key: String, device: IOHIDDevice) -> Int? {
-        guard let value = IOHIDDeviceGetProperty(device, key as CFString) else {
-            return nil
-        }
-
-        if let number = value as? NSNumber {
-            return number.intValue
-        }
-
-        return nil
-    }
-
     private static let handleDeviceMatched: IOHIDDeviceCallback = { context, _, _, device in
         guard let context else {
             return
@@ -304,11 +269,8 @@ final class HIDDeviceMonitor {
 
 private struct DeviceInfo {
     let owner = UUID()
-    let productName: String
     let known: KnownDevice
     let id: String
-    let vendorID: Int?
-    let productID: Int?
 }
 
 private struct UsageKey: Hashable {

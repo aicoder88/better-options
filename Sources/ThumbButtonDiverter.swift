@@ -103,11 +103,17 @@ final class ThumbButtonDiverter {
     /// Sleep and secure input can swallow the release even if the mouse
     /// kept the diversion. Otherwise the next press looks like a duplicate.
     func recoverAfterInterruption() {
-        for state in devices.values where state.isPressed {
-            state.isPressed = false
-            onPress?(false, state.deviceID, state.owner)
+        for state in devices.values {
+            releaseIfPressed(state)
         }
         resend()
+    }
+
+    private func releaseIfPressed(_ state: MouseState, removed: Bool = false) {
+        guard state.isPressed else { return }
+        // Clear live holds before the callback can reenter. Removed devices are already untracked.
+        if !removed { state.isPressed = false }
+        onPress?(false, state.deviceID, state.owner)
     }
 
     /// Hands the button back to the mouse, so it types Cmd+Tab again.
@@ -160,9 +166,7 @@ final class ThumbButtonDiverter {
         IOHIDDeviceUnscheduleFromRunLoop(device, CFRunLoopGetMain(), CFRunLoopMode.commonModes!.rawValue)
         IOHIDDeviceClose(device, IOOptionBits(kIOHIDOptionsTypeNone))
         // Nothing will ever say this button came up.
-        if state.isPressed {
-            onPress?(false, state.deviceID, state.owner)
-        }
+        releaseIfPressed(state, removed: true)
     }
 
     private func askForFeatureIndex(_ state: MouseState) {
@@ -183,10 +187,7 @@ final class ThumbButtonDiverter {
         // Bit 0 diverts, bit 1 says bit 0 is meant.
         let flags: UInt8 = isWanted ? 0x03 : 0x02
         send(state, feature: index, function: 3, params: Self.gestureButton + [flags])
-        if !isWanted, state.isPressed {
-            state.isPressed = false
-            onPress?(false, state.deviceID, state.owner)
-        }
+        if !isWanted { releaseIfPressed(state) }
     }
 
     private func send(_ state: MouseState, feature: UInt8, function: UInt8, params: [UInt8]) {
@@ -250,10 +251,7 @@ final class ThumbButtonDiverter {
                 return
             }
             Self.log.notice("mouse dropped the thumb button; taking it back")
-            if state.isPressed {
-                state.isPressed = false
-                onPress?(false, state.deviceID, state.owner)
-            }
+            releaseIfPressed(state)
             sendReporting(state)
             return
         }

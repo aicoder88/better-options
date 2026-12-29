@@ -7,13 +7,6 @@ import Foundation
 enum DeviceType: String, Hashable, Codable {
     case mouse
     case keyboard
-
-    var displayName: String {
-        switch self {
-        case .mouse: return "Mouse"
-        case .keyboard: return "Keyboard"
-        }
-    }
 }
 
 /// A device this app knows how to remap, and the name the Mac reports for it.
@@ -111,12 +104,6 @@ final class DeviceRegistry {
     /// The keyboard whose bindings apply — the first one connected.
     var activeKeyboard: Device? {
         connected.first { $0.type == .keyboard }
-    }
-
-    /// Names for the menu, or nothing when nothing is connected.
-    var displayName: String? {
-        let names = connected.map(\.name)
-        return names.isEmpty ? nil : names.joined(separator: ", ")
     }
 
     @discardableResult
