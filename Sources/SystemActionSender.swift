@@ -66,7 +66,7 @@ final class SystemActionSender {
         case .previousApp:
             sendCommandTab()
         case .handyPTT:
-            // Held, not fired: HandyIntegration.dispatchPTTEvent handles it.
+            // HandyIntegration handles holds and toggles for this action.
             break
         default:
             // A future action name this build does not know yet: do nothing

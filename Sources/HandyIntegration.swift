@@ -94,14 +94,6 @@ final class HandyIntegration {
         watchForFreezeIfNeeded()
     }
 
-    func dispatchPTTEvent(pressed: Bool) {
-        if pressed {
-            startHold()
-        } else {
-            releaseHold()
-        }
-    }
-
     /// For a control with no separate release, such as a wheel tick.
     func togglePTT() {
         if isHolding {
@@ -122,7 +114,7 @@ final class HandyIntegration {
         }
     }
 
-    private func startHold() {
+    func startHold() {
         guard !isHolding, !isRestarting else { return }
         if current?.isAlive != true {
             updatePresence()

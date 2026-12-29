@@ -103,7 +103,9 @@ final class AppCoordinator: NSObject {
         handy.refreshConfiguration()
         deviceMonitor.start()
         startKeyboardLockWatch()
-        requestAccessibilityPermissionsIfNeeded()
+        let shouldPrompt = !UserDefaults.standard.bool(forKey: DefaultsKey.hasShownAccessibilityPrompt)
+        evaluateAccessibilityPermissions(promptIfNeeded: shouldPrompt)
+        // Retry if the first installation failed or access was just granted.
         eventTapController.start()
 
         updateMenu()
@@ -308,7 +310,8 @@ final class AppCoordinator: NSObject {
                 return false
             }
 
-            let action = self.keyboardAction(for: usage)
+            let keyboardID = self.deviceRegistry.activeKeyboard?.id ?? self.settingsStore.defaultKeyboardID
+            let action = self.settingsStore.resolved(.consumerKey(usage), deviceID: keyboardID)
             return action.isSupported && (!action.isPushToTalk || self.handy.isReady)
         }
 
@@ -335,10 +338,6 @@ final class AppCoordinator: NSObject {
             return true
         }
 
-        eventTapController.onStateChange = { [weak self] in
-            self?.updateMenu()
-        }
-
         handy.onPresenceUpdate = { [weak self] in
             guard let self else { return }
             if !self.handy.isHolding {
@@ -355,16 +354,8 @@ final class AppCoordinator: NSObject {
         deviceRegistry.activeDevice?.id ?? settingsStore.defaultDeviceID
     }
 
-    private func currentKeyboardID() -> String {
-        deviceRegistry.activeKeyboard?.id ?? settingsStore.defaultKeyboardID
-    }
-
     private func action(for trigger: Trigger) -> Action {
         settingsStore.resolved(trigger, deviceID: currentDeviceID())
-    }
-
-    private func keyboardAction(for usage: UInt32) -> Action {
-        settingsStore.resolved(.consumerKey(usage), deviceID: currentKeyboardID())
     }
 
     /// Fires whatever a tap-like control is bound to — a wheel tick or a key
@@ -508,7 +499,7 @@ final class AppCoordinator: NSObject {
             return
         }
 
-        handy.dispatchPTTEvent(pressed: true)
+        handy.startHold()
         if handy.isHolding {
             holdingTrigger = trigger
             holdingOwner = owner
@@ -759,7 +750,6 @@ final class AppCoordinator: NSObject {
     @objc
     private func resetToDefaults() {
         settingsStore.resetToDefaults(deviceID: deviceRegistry.activeDevice?.id)
-        updateMenu()
     }
 
     /// Picking the permissions line asks for whichever one is still missing.
@@ -771,10 +761,6 @@ final class AppCoordinator: NSObject {
         }
 
         openInputMonitoringSettings()
-    }
-
-    private func requestAccessibilityPermissionsIfNeeded() {
-        evaluateAccessibilityPermissions(promptIfNeeded: shouldPromptForAccessibilityOnLaunch())
     }
 
     private func beginAccessibilityPolling() {
@@ -824,10 +810,6 @@ final class AppCoordinator: NSObject {
         _ = eventTapController.requestAccessibilityPermission()
         beginAccessibilityPolling()
         updateMenu()
-    }
-
-    private func shouldPromptForAccessibilityOnLaunch() -> Bool {
-        !UserDefaults.standard.bool(forKey: DefaultsKey.hasShownAccessibilityPrompt)
     }
 
     @objc

@@ -4,8 +4,6 @@ import CoreGraphics
 import Foundation
 
 final class EventTapController {
-    typealias Callback = () -> Void
-
     private let deviceMonitor: HIDDeviceMonitor
 
     private var eventTap: CFMachPort?
@@ -15,7 +13,6 @@ final class EventTapController {
     private var sideButtonPairing = SideButtonPairing()
     private var mediaPairing = MediaKeyPairing()
 
-    var onStateChange: Callback?
     var isEnabled = true
 
     /// Asked before swallowing a side-button press: true means "something is
@@ -59,12 +56,10 @@ final class EventTapController {
 
     func start() {
         guard hasAccessibilityPermission else {
-            onStateChange?()
             return
         }
 
         installTapIfNeeded()
-        onStateChange?()
     }
 
     private func installTapIfNeeded() {
@@ -87,7 +82,6 @@ final class EventTapController {
             callback: Self.eventTapCallback,
             userInfo: context
         ) else {
-            onStateChange?()
             return
         }
 
