@@ -118,11 +118,11 @@ final class AppCoordinator: NSObject {
     /// to stop it, so every way out of a hold ends here: the mouse unplugged,
     /// the binding changed, remapping switched off, the Mac going to sleep,
     /// the app quitting.
-    func releaseHeldControls() {
+    func releaseHeldControls(preservingWheel: Bool = false) {
         holdingTrigger = nil
         holdingOwner = nil
         holdingDeviceID = nil
-        resetWheel()
+        if !preservingWheel { resetWheel() }
         handy.releaseHold()
     }
 
@@ -194,10 +194,10 @@ final class AppCoordinator: NSObject {
         keyboardLockWatch.start()
     }
 
-    /// The device that started a hold has been unplugged: nothing is ever going
-    /// to send the release, so send it here.
+    /// Only button holds need this fallback. The live list can reflect a later
+    /// removal while a toggle is still waiting for its own queued stop.
     private func releaseHeldControlsIfDeviceGone() {
-        guard handy.isHolding else {
+        guard holdingOwner != nil, handy.isHolding else {
             return
         }
 
@@ -248,8 +248,14 @@ final class AppCoordinator: NSObject {
             self.handleWheelTick(direction: delta > 0 ? .right : .left, deviceID: deviceID)
         }
 
-        deviceMonitor.onLastMouseInterfaceRemoved = { [weak self] deviceID in
-            self?.wheelCoalescer.discardRemainder(for: deviceID)
+        deviceMonitor.onLastInterfaceRemoved = { [weak self] deviceID in
+            guard let self else { return }
+            self.wheelCoalescer.discardRemainder(for: deviceID)
+            guard self.holdingOwner == nil, self.holdingDeviceID == deviceID, self.handy.isHolding else { return }
+            // A replacement can already be in the live device list.
+            // End the old toggle without cancelling wheel steps already due on a quick reconnect.
+            let reconnected = self.deviceMonitor.connectedKnownDevices.contains { $0.id == deviceID }
+            self.releaseHeldControls(preservingWheel: reconnected)
         }
 
         wheelCoalescer.scheduleFlush = { [weak self] in
