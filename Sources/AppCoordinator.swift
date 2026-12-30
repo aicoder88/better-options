@@ -240,12 +240,14 @@ final class AppCoordinator: NSObject {
             self?.updateMenu()
         }
 
-        deviceMonitor.onThumbWheelEvent = { [weak self] delta, deviceID in
+        deviceMonitor.isButtonHoldActive = { [weak self] in self?.holdingOwner != nil }
+
+        deviceMonitor.onThumbWheelEvent = { [weak self] delta, deviceID, duringHold in
             guard let self, self.remappingEnabled else {
                 return
             }
 
-            self.handleWheelTick(direction: delta > 0 ? .right : .left, deviceID: deviceID)
+            self.handleWheelTick(direction: delta > 0 ? .right : .left, deviceID: deviceID, duringHold: duringHold)
         }
 
         deviceMonitor.onLastInterfaceRemoved = { [weak self] deviceID in
@@ -306,13 +308,13 @@ final class AppCoordinator: NSObject {
             self.fireHoldTrigger(.thumbButton, pressed: pressed, deviceID: deviceID, owner: owner)
         }
 
-        deviceMonitor.onConsumerKeyEvent = { [weak self] usage, pressed, deviceID in
+        deviceMonitor.onConsumerKeyEvent = { [weak self] usage, pressed, deviceID, duringHold in
             // Fires once, when the key goes down, the way a media key does.
             guard let self, self.remappingEnabled, pressed else {
                 return
             }
 
-            self.fireMomentaryTrigger(.consumerKey(usage), deviceID: deviceID)
+            self.fireMomentaryTrigger(.consumerKey(usage), deviceID: deviceID, duringHold: duringHold)
         }
 
         eventTapController.shouldHandleConsumerKey = { [weak self] usage in
@@ -371,12 +373,13 @@ final class AppCoordinator: NSObject {
     /// Fires whatever a tap-like control is bound to — a wheel tick or a key
     /// on the function row. Handy PTT toggles here instead of holding, since
     /// a tap has no separate release to end the hold on.
-    private func fireMomentaryTrigger(_ trigger: Trigger, deviceID: String) {
+    private func fireMomentaryTrigger(_ trigger: Trigger, deviceID: String, duringHold: Bool) {
         let action = settingsStore.resolved(trigger, deviceID: deviceID)
 
         if action.isPushToTalk {
-            // A wheel tick or media key must not end a button's hold.
-            guard holdingOwner == nil, handy.isReady else {
+            // A wheel tick or media key must not end a button's hold, nor start
+            // a new recording after it if the tap was made while it was down.
+            guard !duringHold, holdingOwner == nil, handy.isReady else {
                 return
             }
             handy.togglePTT()
@@ -396,13 +399,13 @@ final class AppCoordinator: NSObject {
     /// Dictation is never held back for a moment: waiting for the flick to
     /// finish would mean the microphone opening late. Volume responds on the
     /// first whole step and combines subsequent steps in the same frame.
-    private func handleWheelTick(direction: WheelCoalescer.Direction, deviceID: String) {
+    private func handleWheelTick(direction: WheelCoalescer.Direction, deviceID: String, duringHold: Bool) {
         let trigger = wheelTrigger(for: direction)
 
         let action = settingsStore.resolved(trigger, deviceID: deviceID)
         if action.isPushToTalk {
             resetWheel()
-            fireMomentaryTrigger(trigger, deviceID: deviceID)
+            fireMomentaryTrigger(trigger, deviceID: deviceID, duringHold: duringHold)
             return
         }
 

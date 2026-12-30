@@ -42,7 +42,7 @@ def properties(xml):
 def commands(text):
     # Ignore plain messages only at known statement boundaries. A message
     # after || becomes part of the guard, even across blank lines or comments.
-    log_after = {"fi", 'sudo cp -R "$APP_SRC" "$APP_DST"', 'mkdir -p "$archive"',
+    log_after = {"fi", 'sudo /bin/rmdir "$STAGE_ROOT"', 'mkdir -p "$archive"',
                  'sudo launchctl load "$PLIST_PATH"'}
     result = []
     for line in text.split("\n"):
@@ -85,7 +85,18 @@ if [ -e "$APP_DST" ] || [ -L "$APP_DST" ] || [ -e "$PLIST_PATH" ] || [ -L "$PLIS
     fi
     exec /bin/sh "$ROOT_DIR/scripts/update-local.sh"
 fi
-sudo cp -R "$APP_SRC" "$APP_DST"
+STAGE_ROOT="$(sudo /usr/bin/mktemp -d /Applications/.BetterOptions.XXXXXXXX)"
+STAGE="$STAGE_ROOT/BetterOptions.app"
+sudo /usr/bin/ditto "$APP_SRC" "$STAGE"
+sudo /usr/sbin/chown -RP root:admin "$STAGE"
+sudo /usr/bin/find "$STAGE" -type d -exec /bin/chmod 755 {} +
+sudo /usr/bin/find "$STAGE" -type f -exec /bin/chmod 644 {} +
+sudo /bin/chmod 755 "$STAGE/Contents/MacOS/BetterOptions"
+sudo /bin/chmod 755 "$STAGE_ROOT"
+codesign --verify --deep --strict "$STAGE"
+cmp "$APP_SRC/Contents/MacOS/BetterOptions" "$STAGE/Contents/MacOS/BetterOptions"
+sudo /bin/mv "$STAGE" "$APP_DST"
+sudo /bin/rmdir "$STAGE_ROOT"
 """.replace("@LABEL@", label)))
 check("launch agent", properties(xml.encode()), {
     "Label": label, "Program": "/Applications/BetterOptions.app/Contents/MacOS/BetterOptions",
@@ -191,6 +202,11 @@ cmp "$sourceBundle/Contents/MacOS/BetterOptions" "$stage/Contents/MacOS/BetterOp
 echo "Rollback location $stage"
 """)
 check("pre-swap operations", pending, [])
+
+# The old root installer set up another tool. It must only point here.
+root = [l for l in Path("install.sh").read_text().splitlines() if l and not l.startswith("#")]
+check("root installer", root, [
+    'echo "Nothing was installed. To install Better Options, run ./scripts/install.sh" >&2', "exit 1"])
 print("Installation routing, launch agent and update staging passed")
 PY
 if [ "${1:-}" = --contract-only ]; then exit 0; fi

@@ -36,8 +36,9 @@ final class HIDDeviceMonitor {
     var trackedDevices = [OpaquePointer: DeviceInfo]()
     var onDisconnect: ((UUID) -> Void)?
     var onStateChange: (() -> Void)?
-    var onThumbWheelEvent: ((Int, String) -> Void)?
-    var onConsumerKeyEvent: ((UInt32, Bool, String) -> Void)?
+    var onThumbWheelEvent: ((Int, String, Bool) -> Void)?
+    var onConsumerKeyEvent: ((UInt32, Bool, String, Bool) -> Void)?
+    var isButtonHoldActive: (() -> Bool)?
     func recordConsumerPress(_ u: UInt32) {}
     func attach(_ device: IOHIDDevice, _ type: KnownDevice, _ owner: UUID) {
         trackedDevices[OpaquePointer(Unmanaged.passUnretained(device).toOpaque())] = DeviceInfo(
@@ -100,6 +101,7 @@ final class Coordinator {
     func syncDeviceRegistry() {}
     func updateMenu() {}
     func wire() {'
+sed -n '/^        deviceMonitor\.isButtonHoldActive = /p' Sources/AppCoordinator.swift
 sed -En '/^        deviceMonitor\.(onStateChange|onThumbWheelEvent|onLast(Mouse)?InterfaceRemoved|onDisconnect|onConsumerKeyEvent) = /,/^        }$/p' Sources/AppCoordinator.swift
 echo '    }'
 sed -En '
@@ -249,7 +251,29 @@ for first in KnownDevice.all {
     verify(c.handy.starts == 2 && c.handy.stops == 1 && c.holdingDeviceID == second.id)
     withExtendedLifetime((a, b, fresh)) {}
 }
-print("runs", runs, "extra timing cases", 4, "mismatches", failures.values.reduce(0, +), "wheel and deadline checks", correctWheel)
+// A tap made while a button holds dictation stays ignored even when the button
+// is up again before the tap runs. The next tap after the release still works.
+for known in KnownDevice.all {
+    let c = Coordinator(), device = IOHIDDevice()
+    let q = DispatchQueue.main, m = c.deviceMonitor
+    c.wire()
+    m.attach(device, known, 1)
+    func tap() {
+        m.report(known.id, known.type == .mouse ? 1 : nil, known.type == .keyboard ? 233 : nil)
+    }
+    c.holdingOwner = 4
+    c.holdingDeviceID = known.id
+    c.handy.startHold()
+    tap()
+    c.releaseHeldControls()
+    q.drain()
+    verify(!c.handy.isHolding && c.handy.starts == 1 && c.handy.stops == 1)
+    tap()
+    q.drain()
+    verify(c.handy.isHolding && c.handy.starts == 2)
+    withExtendedLifetime(device) {}
+}
+print("runs", runs, "extra timing cases", 6, "mismatches", failures.values.reduce(0, +), "wheel and deadline checks", correctWheel)
 for k in failures.keys.sorted() { print(k, failures[k]!) }
 if !failures.isEmpty { exit(1) }'
 } > "$work/main.swift"

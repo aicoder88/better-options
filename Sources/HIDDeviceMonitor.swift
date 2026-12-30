@@ -4,8 +4,8 @@ import os
 
 final class HIDDeviceMonitor {
     typealias Callback = () -> Void
-    typealias ThumbWheelCallback = (_ delta: Int, _ deviceID: String) -> Void
-    typealias ConsumerKeyCallback = (_ usage: UInt32, _ isPressed: Bool, _ deviceID: String) -> Void
+    typealias ThumbWheelCallback = (_ delta: Int, _ deviceID: String, _ duringHold: Bool) -> Void
+    typealias ConsumerKeyCallback = (_ usage: UInt32, _ isPressed: Bool, _ deviceID: String, _ duringHold: Bool) -> Void
 
     private let manager: IOHIDManager
     private let thumbWheelUsages: Set<UsageKey> = [
@@ -30,6 +30,9 @@ final class HIDDeviceMonitor {
     var onThumbWheelEvent: ThumbWheelCallback?
     var onLastInterfaceRemoved: ((String) -> Void)?
     var onConsumerKeyEvent: ConsumerKeyCallback?
+    /// Asked as each tap arrives. Taps wait on the queue, so by the time one
+    /// runs the button that was held when it was made may be up again.
+    var isButtonHoldActive: (() -> Bool)?
 
     init() {
         manager = IOHIDManagerCreate(kCFAllocatorDefault, IOOptionBits(kIOHIDOptionsTypeNone))
@@ -215,15 +218,17 @@ final class HIDDeviceMonitor {
 
         if let button { recordButton(button, pressed: integerValue != 0, deviceID: deviceID, owner: info.owner) }
         if let thumbWheelDelta {
+            let duringHold = isButtonHoldActive?() ?? false
             DispatchQueue.main.async { [weak self] in
-                self?.onThumbWheelEvent?(thumbWheelDelta, deviceID)
+                self?.onThumbWheelEvent?(thumbWheelDelta, deviceID, duringHold)
             }
         }
 
         if let consumerKeyUsage {
             if integerValue != 0 { recordConsumerPress(consumerKeyUsage) }
+            let duringHold = isButtonHoldActive?() ?? false
             DispatchQueue.main.async { [weak self] in
-                self?.onConsumerKeyEvent?(consumerKeyUsage, integerValue != 0, deviceID)
+                self?.onConsumerKeyEvent?(consumerKeyUsage, integerValue != 0, deviceID, duringHold)
             }
         }
     }
