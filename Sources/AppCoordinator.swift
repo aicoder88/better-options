@@ -404,7 +404,8 @@ final class AppCoordinator: NSObject {
 
         let action = settingsStore.resolved(trigger, deviceID: deviceID)
         if action.isPushToTalk {
-            resetWheel()
+            // Even an ignored reversal ends a partial step. Keep earned steps on their deadline.
+            wheelCoalescer.discardRemainder(for: deviceID)
             fireMomentaryTrigger(trigger, deviceID: deviceID, duringHold: duringHold)
             return
         }

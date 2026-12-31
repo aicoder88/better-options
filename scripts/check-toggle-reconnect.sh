@@ -63,10 +63,11 @@ enum Action {
     var isPushToTalk: Bool { self == .ptt }
 }
 struct Settings {
-    let wheelSensitivity = 3, reverseWheel = false
+    var wheelSensitivity = 3, reverseWheel = false
+    var left: Action = .other
     func resolved(_ trigger: Trigger, deviceID: String) -> Action {
         switch trigger {
-        case .thumbWheelLeft: return .other
+        case .thumbWheelLeft: return left
         default: return .ptt
         }
     }
@@ -95,7 +96,7 @@ final class Coordinator {
     var holdingTrigger: Trigger?, holdingOwner: UUID?, holdingDeviceID: String?
     var wheelDeadline: Deadline?, fastVolume = false
     let handy = Handy(), deviceMonitor = HIDDeviceMonitor(), wheelCoalescer = WheelCoalescer()
-    let settingsStore = Settings(), remappingEnabled = true, systemActionSender = Sender(),
+    var settingsStore = Settings(), remappingEnabled = true, systemActionSender = Sender(),
         volumeHUDController = HUD()
     func syncThumbButton() {}
     func syncDeviceRegistry() {}
@@ -171,7 +172,7 @@ func exercise(_ known: KnownDevice, _ order: String, _ queued: Bool, _ next: Boo
     }
     if !expected && !c.handy.isHolding { verify(c.holdingTrigger == nil && c.holdingDeviceID == nil) }
     verify(batches == 0)
-    if ["early", "during"].contains(order) && !next {
+    if ["early", "during"].contains(order) {
         verify(!deadline.cancelled && (ticks == 0 || c.wheelDeadline === deadline))
         c.wheelCoalescer.flush()
         verify(batches == ticks / 3)
@@ -203,7 +204,7 @@ for known in KnownDevice.all {
         }
     }
 }
-verify(runs == 260 && correctWheel == 40)
+verify(runs == 260 && correctWheel == 80)
 // Replace a keyboard just before the queued state check. If two callbacks are
 // pending, let the earlier one run first to expose the old cancellation gap.
 for replace in [false, true] {
@@ -273,7 +274,57 @@ for known in KnownDevice.all {
     verify(c.handy.isHolding && c.handy.starts == 2)
     withExtendedLifetime(device) {}
 }
-print("runs", runs, "extra timing cases", 6, "mismatches", failures.values.reduce(0, +), "wheel and deadline checks", correctWheel)
+// A dictation tick must never cancel an earned volume step.
+for mode in ["held", "released", "replacement", "partialHeld", "partialReleased"] {
+    let partial = mode.hasPrefix("partial")
+    let c = Coordinator(), old = IOHIDDevice(), new = IOHIDDevice()
+    let q = DispatchQueue.main, m = c.deviceMonitor
+    let mouse = KnownDevice.all.first { $0.type == .mouse }!
+    let deadline = Deadline()
+    var steps = 0
+    c.wire()
+    c.settingsStore.left = .volumeDown
+    c.settingsStore.wheelSensitivity = partial ? 3 : 1
+    c.wheelCoalescer.onBatch = { steps += $0.steps }
+    c.wheelCoalescer.scheduleFlush = { [weak c] in c?.wheelDeadline = deadline }
+    m.attach(old, mouse, 1)
+    if mode == "replacement" {
+        m.report(mouse.id, 1, nil)
+        q.drain()
+    } else {
+        c.holdingOwner = 4
+        c.holdingDeviceID = mouse.id
+        c.handy.startHold()
+    }
+    m.report(mouse.id, -1, nil)
+    m.report(mouse.id, -1, nil)
+    q.drain()
+    verify(steps == (partial ? 0 : 1))
+    if mode == "replacement" {
+        m.unplug(old)
+        m.attach(new, mouse, 2)
+    }
+    m.report(mouse.id, 1, nil)
+    if mode == "released" || mode == "partialReleased" {
+        c.holdingOwner = nil
+        c.holdingDeviceID = nil
+        c.handy.releaseHold()
+    }
+    q.drain()
+    if partial {
+        // Two ticks before reversal and one after must never make a step.
+        m.report(mouse.id, -1, nil)
+        q.drain()
+        c.wheelCoalescer.flush()
+        verify(steps == 0 && c.handy.starts == 1)
+    } else {
+        verify(!deadline.cancelled && c.wheelDeadline === deadline && steps == 1)
+        c.wheelCoalescer.flush()
+        verify(steps == 2 && c.handy.starts == (mode == "replacement" ? 2 : 1))
+    }
+    withExtendedLifetime((old, new)) {}
+}
+print("runs", runs, "extra timing cases", 11, "mismatches", failures.values.reduce(0, +), "wheel and deadline checks", correctWheel)
 for k in failures.keys.sorted() { print(k, failures[k]!) }
 if !failures.isEmpty { exit(1) }'
 } > "$work/main.swift"

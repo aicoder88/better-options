@@ -17,6 +17,7 @@ cd "$ROOT_DIR"
 # A build that would leave a mouse button stuck down never gets made.
 "$ROOT_DIR/scripts/check-side-button.sh"
 "$ROOT_DIR/scripts/check-mx.sh"
+sh "$ROOT_DIR/scripts/check-toggle-reconnect.sh"
 # Keep the symbols outside the distributed executable. Only sign after stripping.
 mkdir -p "$ROOT_DIR/.build/release"
 swiftc -module-name BetterOptions -target "$(uname -m)-apple-macosx13.0" \

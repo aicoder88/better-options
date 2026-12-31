@@ -23,9 +23,10 @@ Identical models share button mappings. The Devices tab lists their hardware con
 
 ## Checks
 
-Run each script with `sh`. The app build runs the button and MX checks. The simulated-device tests never send commands to real devices.
+Run each script with `sh`. The app build runs the button, MX and reconnect checks. The simulated-device tests never send commands to real devices.
 
 - `scripts/check-mx.sh` checks event ownership, profiles, shortcuts, volume timing, battery warnings, device commands and readback.
+- `scripts/check-toggle-reconnect.sh` checks dictation ownership and pending volume steps across holds and reconnects.
 - `scripts/check-settings.sh` and `scripts/check-settings-window.sh` cover compatibility and window layout.
 - `scripts/check-side-button.sh` and `scripts/check-handy-freeze.sh` cover button pairing and Handy recovery.
 - `scripts/check-update.sh` checks atomic replacement, interruption and recovery using temporary files and a simulated login service.

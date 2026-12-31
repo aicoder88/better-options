@@ -24,6 +24,12 @@ fi
 echo "Installing BetterOptions.app to /Applications..."
 # Finish and check a hidden copy first, so a failed run never blocks the next one.
 STAGE_ROOT="$(sudo /usr/bin/mktemp -d /Applications/.BetterOptions.XXXXXXXX)"
+cleanup_stage() {
+    # Only the private, freshly allocated staging directory belongs to this run.
+    sudo -n /bin/rm -rf "$STAGE_ROOT" || echo "Check staging directory $STAGE_ROOT" >&2
+}
+trap cleanup_stage EXIT
+trap 'exit 1' HUP INT TERM
 STAGE="$STAGE_ROOT/BetterOptions.app"
 sudo /usr/bin/ditto "$APP_SRC" "$STAGE"
 # External drives can report mode 0700 for every item. Same access as an update.
@@ -34,11 +40,7 @@ sudo /bin/chmod 755 "$STAGE/Contents/MacOS/BetterOptions"
 sudo /bin/chmod 755 "$STAGE_ROOT"
 codesign --verify --deep --strict "$STAGE"
 cmp "$APP_SRC/Contents/MacOS/BetterOptions" "$STAGE/Contents/MacOS/BetterOptions"
-sudo /bin/mv "$STAGE" "$APP_DST"
-sudo /bin/rmdir "$STAGE_ROOT"
-
-echo "Creating launch agent for all users..."
-sudo tee "$PLIST_PATH" > /dev/null << 'PLIST'
+sudo tee "$STAGE_ROOT/agent.plist" > /dev/null << 'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
   "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -58,6 +60,8 @@ sudo tee "$PLIST_PATH" > /dev/null << 'PLIST'
 </plist>
 PLIST
 
-sudo launchctl load "$PLIST_PATH"
+sudo /bin/chmod 644 "$STAGE_ROOT/agent.plist"
+/usr/bin/plutil -lint "$STAGE_ROOT/agent.plist"
+sudo -n /usr/bin/python3 -I -S -B "$ROOT_DIR/scripts/publish-install.py" "$STAGE_ROOT" "$(id -u)"
 
 echo "Done. BetterOptions will start automatically at login for all users."

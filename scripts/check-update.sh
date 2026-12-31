@@ -61,7 +61,7 @@ label = bundle["CFBundleIdentifier"]
 install = Path("scripts/install.sh").read_bytes().decode('utf-8')
 update = Path("scripts/update-local.sh").read_bytes().decode('utf-8')
 # Require the here-document on the write command itself.
-writer = """sudo tee "$PLIST_PATH" > /dev/null << 'PLIST'"""
+writer = """sudo tee "$STAGE_ROOT/agent.plist" > /dev/null << 'PLIST'"""
 before, marker, tail = install.partition("\n" + writer + "\n")
 xml, end, after = tail.partition("\nPLIST\n")
 if not marker or not end:
@@ -86,8 +86,15 @@ if [ -e "$APP_DST" ] || [ -L "$APP_DST" ] || [ -e "$PLIST_PATH" ] || [ -L "$PLIS
     exec /bin/sh "$ROOT_DIR/scripts/update-local.sh"
 fi
 STAGE_ROOT="$(sudo /usr/bin/mktemp -d /Applications/.BetterOptions.XXXXXXXX)"
+cleanup_stage() {
+    # Only the private, freshly allocated staging directory belongs to this run.
+    sudo -n /bin/rm -rf "$STAGE_ROOT" || echo "Check staging directory $STAGE_ROOT" >&2
+}
+trap cleanup_stage EXIT
+trap 'exit 1' HUP INT TERM
 STAGE="$STAGE_ROOT/BetterOptions.app"
 sudo /usr/bin/ditto "$APP_SRC" "$STAGE"
+# External drives can report mode 0700 for every item. Same access as an update.
 sudo /usr/sbin/chown -RP root:admin "$STAGE"
 sudo /usr/bin/find "$STAGE" -type d -exec /bin/chmod 755 {} +
 sudo /usr/bin/find "$STAGE" -type f -exec /bin/chmod 644 {} +
@@ -95,14 +102,18 @@ sudo /bin/chmod 755 "$STAGE/Contents/MacOS/BetterOptions"
 sudo /bin/chmod 755 "$STAGE_ROOT"
 codesign --verify --deep --strict "$STAGE"
 cmp "$APP_SRC/Contents/MacOS/BetterOptions" "$STAGE/Contents/MacOS/BetterOptions"
-sudo /bin/mv "$STAGE" "$APP_DST"
-sudo /bin/rmdir "$STAGE_ROOT"
 """.replace("@LABEL@", label)))
 check("launch agent", properties(xml.encode()), {
     "Label": label, "Program": "/Applications/BetterOptions.app/Contents/MacOS/BetterOptions",
     "RunAtLoad": True, "KeepAlive": False, "LimitLoadToSessionType": "Aqua"
 })
-check("registration", commands(after), ['sudo launchctl load "$PLIST_PATH"'])
+check("registration", commands(after), commands("""
+sudo /bin/chmod 644 "$STAGE_ROOT/agent.plist"
+/usr/bin/plutil -lint "$STAGE_ROOT/agent.plist"
+sudo -n /usr/bin/python3 -I -S -B "$ROOT_DIR/scripts/publish-install.py" "$STAGE_ROOT" "$(id -u)"
+
+echo "Done. BetterOptions will start automatically at login for all users."
+"""))
 
 # Traverse the update path in order. Account for every operation up to the
 # swap so an early return or a source reassignment cannot hide between checks.
@@ -210,6 +221,8 @@ check("root installer", root, [
 print("Installation routing, launch agent and update staging passed")
 PY
 if [ "${1:-}" = --contract-only ]; then exit 0; fi
+
+/usr/bin/python3 -I -S -B scripts/check-first-install.py
 
 # Exercise rollback with two temporary files and fake service commands.
 app="$(mktemp)"
